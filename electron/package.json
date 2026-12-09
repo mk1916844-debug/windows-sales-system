@@ -1,0 +1,54 @@
+{
+  "name": "bunn-esketo-pos",
+  "version": "1.0.0",
+  "description": "Bunn Esketo POS - Offline Windows Desktop Cashier",
+  "main": "main.cjs",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win nsis --x64",
+    "dist:dir": "electron-builder --win dir --x64"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.bunnesketo.pos",
+    "productName": "Bunn Esketo POS",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "icon.png",
+      "icon.ico",
+      "icon-builder.ico",
+      "app-dist/**/*"
+    ],
+    "win": {
+      "icon": "icon-builder.ico",
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": true,
+      "allowElevation": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "unicode": true,
+      "shortcutName": "Bunn Esketo POS",
+      "artifactName": "Bunn-Esketo-Setup.exe"
+    }
+  }
+}

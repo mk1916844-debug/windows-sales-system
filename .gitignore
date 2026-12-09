@@ -1,0 +1,11 @@
+node_modules/
+build/
+dist/
+coverage/
+/electron/app-dist/
+/electron/release/
+/bean-cafe-source.zip
+.DS_Store
+*.log
+.env*
+!.env.example
