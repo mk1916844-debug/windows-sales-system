@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, Check, Lock, Pencil, Plus, Trash2, X } from 'lucide-react';
-import { Category, Product, RoastLevel } from '../types';
+import { Category, Product, RoastLevel, ServiceMode } from '../types';
 import { formatCurrency } from '../utils/format';
 
 interface Props {
@@ -17,6 +17,12 @@ interface Props {
 }
 
 const ALL_ROASTS: RoastLevel[] = ['فاتح', 'وسط', 'غامق'];
+const SERVICE_AREAS: { id: ServiceMode; label: string }[] = [
+  { id: 'lounge', label: 'صالة' },
+  { id: 'outdoor', label: 'خارجي' },
+  { id: 'takeaway', label: 'Take Away' },
+];
+const ALL_SERVICE_MODES = SERVICE_AREAS.map((area) => area.id);
 
 export const CategoryEditorModal: React.FC<Props> = ({
   category,
@@ -49,6 +55,7 @@ export const CategoryEditorModal: React.FC<Props> = ({
   const [barcode, setBarcode] = useState('');
   const [roasts, setRoasts] = useState<RoastLevel[]>(['فاتح', 'وسط', 'غامق']);
   const [isIceCup, setIsIceCup] = useState(false);
+  const [serviceModes, setServiceModes] = useState<ServiceMode[]>(ALL_SERVICE_MODES);
 
   const categoryProducts = useMemo(
     () =>
@@ -72,6 +79,7 @@ export const CategoryEditorModal: React.FC<Props> = ({
     setBarcode('');
     setRoasts(['فاتح', 'وسط', 'غامق']);
     setIsIceCup(false);
+    setServiceModes(ALL_SERVICE_MODES);
   };
 
   const startEditProduct = (p: Product) => {
@@ -88,6 +96,7 @@ export const CategoryEditorModal: React.FC<Props> = ({
     setBarcode(p.barcode || '');
     setRoasts(p.roastLevels && p.roastLevels.length > 0 ? p.roastLevels : ['فاتح', 'وسط', 'غامق']);
     setIsIceCup(Boolean(p.isIceCup));
+    setServiceModes(p.serviceModes?.length ? p.serviceModes : ALL_SERVICE_MODES);
   };
 
   const handleSaveProduct = (e: React.FormEvent) => {
@@ -103,6 +112,7 @@ export const CategoryEditorModal: React.FC<Props> = ({
       price: Number(parsedPrice.toFixed(2)),
       costPrice: Number((Number.isFinite(parsedCost) && parsedCost >= 0 ? parsedCost : 0).toFixed(2)),
       active: true,
+      ...(['drink', 'fridge'].includes(category.mode) ? { serviceModes: [...serviceModes] } : {}),
       ...(category.mode === 'weight'
         ? {
             roastLevels: roasts.length > 0 ? roasts : ['فاتح', 'وسط', 'غامق'],
@@ -301,6 +311,22 @@ export const CategoryEditorModal: React.FC<Props> = ({
                 </div>
               </div>
 
+              {(category.mode === 'drink' || category.mode === 'fridge') && (
+                <fieldset className="rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/20 p-3">
+                  <legend className="px-1 text-xs font-bold text-amber-950 dark:text-amber-200">أماكن تقديم هذا الصنف</legend>
+                  <p className="mb-2 text-[11px] text-stone-600 dark:text-stone-400">سيظهر الصنف في شاشة الكاشير عند اختيار الأماكن المحددة فقط.</p>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    {SERVICE_AREAS.map((area) => (
+                      <label key={area.id} className="flex items-center gap-2 rounded-lg bg-white dark:bg-stone-900 px-3 py-2 text-sm font-semibold">
+                        <input type="checkbox" checked={serviceModes.includes(area.id)} onChange={() => setServiceModes((current) => current.includes(area.id) ? (current.length > 1 ? current.filter((mode) => mode !== area.id) : current) : [...current, area.id])} />
+                        {area.label}
+                      </label>
+                    ))}
+                  </div>
+                  {serviceModes.length === 1 && <p className="mt-2 text-[11px] text-stone-500">يجب أن يكون الصنف متاحًا في مكان واحد على الأقل.</p>}
+                </fieldset>
+              )}
+
               {category.mode === 'weight' && (
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                   <div>
@@ -495,6 +521,7 @@ export const CategoryEditorModal: React.FC<Props> = ({
                             {' · '}
                             التكلفة: {formatCurrency(p.costPrice)}
                             {category.mode === 'weight' ? ` · حد التنبيه: ${p.minStockKg ?? 3} كجم` : ''}
+                            {(category.mode === 'drink' || category.mode === 'fridge') ? ` · الأماكن: ${SERVICE_AREAS.filter((area) => !p.serviceModes?.length || p.serviceModes.includes(area.id)).map((area) => area.label).join('، ')}` : ''}
                             {category.mode === 'fridge' && !p.isIceCup
                               ? ` · حد التنبيه: ${p.minStockUnits ?? 8} قطعة`
                               : ''}

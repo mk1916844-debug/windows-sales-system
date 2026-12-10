@@ -58,7 +58,7 @@ export const TablesView: React.FC<Props> = ({ tables, categories, products, staf
   const selectedTable = tables.find(t => t.number === selectedNumber);
   const categoriesSorted = useMemo(() => [...categories].sort((a, b) => a.order - b.order), [categories]);
   const activeCategory = categoriesSorted.find(c => c.id === categoryId) ?? categoriesSorted[0];
-  const categoryProducts = products.filter(p => p.active && p.categoryId === activeCategory?.id).sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+  const categoryProducts = products.filter(p => p.active && p.categoryId === activeCategory?.id && (!p.serviceModes?.length || p.serviceModes.includes(serviceMode))).sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
   const chosenProduct = categoryProducts.find(p => p.id === productId) ?? categoryProducts[0];
   const statusCounts = tables.reduce((a, t) => { a[t.status] += 1; return a; }, { available: 0, active: 0, reserved: 0, cleaning: 0 });
   const outstanding = tables.reduce((sum, t) => sum + t.bills.reduce((s, b) => s + Math.max(0, totalOf(b.items) - paidOf(b)), 0), 0);

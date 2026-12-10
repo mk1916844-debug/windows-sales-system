@@ -85,6 +85,7 @@ export const PosScreen: React.FC<Props> = ({
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>(
     sortedCategories[0]?.id || ''
   );
+  const [serviceMode, setServiceMode] = useState<ServiceMode>('takeaway');
   const activeCategory =
     sortedCategories.find((c) => c.id === selectedCategoryId) || sortedCategories[0];
 
@@ -150,7 +151,6 @@ export const PosScreen: React.FC<Props> = ({
   const barcodeInputRef = useRef<HTMLInputElement | null>(null);
 
   const [cart, setCart] = useState<CartItem[]>([]);
-  const [serviceMode, setServiceMode] = useState<ServiceMode>('takeaway');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
   const [discountStr, setDiscountStr] = useState('0');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(customers[0]?.id || '');
@@ -163,6 +163,10 @@ export const PosScreen: React.FC<Props> = ({
   const [newCustName, setNewCustName] = useState('');
   const [newCustPhone, setNewCustPhone] = useState('');
   const [saleBanner, setSaleBanner] = useState<string | null>(null);
+  const areaProducts = useMemo(
+    () => activeProducts.filter((product) => !serviceAreaForCategory || !product.serviceModes?.length || product.serviceModes.includes(serviceMode)),
+    [activeProducts, serviceAreaForCategory, serviceMode]
+  );
 
   useEffect(() => {
     if (activeCategory?.mode === 'weight') {
@@ -191,13 +195,13 @@ export const PosScreen: React.FC<Props> = ({
   }, [sellByAmountStr, selectedCoffee]);
 
   const iceCupProduct = useMemo(
-    () => products.find((p) => p.isIceCup && p.active),
-    [products]
+    () => products.find((p) => p.isIceCup && p.active && p.categoryId === activeCategory?.id && (!p.serviceModes?.length || p.serviceModes.includes(serviceMode))),
+    [products, activeCategory, serviceMode]
   );
 
   const fridgeProducts = useMemo(
-    () => activeProducts.filter((p) => !p.isIceCup),
-    [activeProducts]
+    () => areaProducts.filter((p) => !p.isIceCup),
+    [areaProducts]
   );
 
   const addCoffeeByWeight = (grams: number, exactPriceOverride?: number) => {
@@ -312,7 +316,7 @@ export const PosScreen: React.FC<Props> = ({
     const code = barcodeInput.trim();
     if (!code) return;
     const match = products.find(
-      (p) => p.active && p.barcode && p.barcode.toLowerCase() === code.toLowerCase()
+      (p) => p.active && p.categoryId === activeCategory?.id && (!p.serviceModes?.length || p.serviceModes.includes(serviceMode)) && p.barcode && p.barcode.toLowerCase() === code.toLowerCase()
     );
     if (match) {
       addUnitProduct(match);
@@ -411,7 +415,6 @@ export const PosScreen: React.FC<Props> = ({
     <div className="flex flex-col lg:flex-row gap-4 h-full min-h-[calc(100vh-88px)]">
       {/* RIGHT WORKSPACE: Categories + Product Controls */}
       <div className="flex-1 min-w-0 flex flex-col gap-4">
-        {serviceAreaForCategory && <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 p-2"><div className="mb-2 px-2 text-xs font-semibold text-stone-500 dark:text-stone-400">مكان تقديم المشروب — السعر موحّد</div><div className="grid grid-cols-3 gap-1.5">{([{ id: 'lounge', label: 'صالة' }, { id: 'outdoor', label: 'جلسة خارجية' }, { id: 'takeaway', label: 'Takeaway' }] as { id: ServiceMode; label: string }[]).map((area) => <button key={area.id} type="button" onClick={() => setServiceMode(area.id)} className={`rounded-lg px-3 py-2 text-sm font-bold ${serviceMode === area.id ? 'bg-stone-900 text-white dark:bg-amber-600 dark:text-stone-950' : 'bg-stone-100 text-stone-700 dark:bg-stone-800 dark:text-stone-200'}`}>{area.label}</button>)}</div></div>}
         {/* Category Tabs Bar (Sorted by Admin Display Order) */}
         <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-xl p-2 flex flex-wrap items-center gap-1.5">
           {sortedCategories.map((cat) => {
@@ -442,6 +445,8 @@ export const PosScreen: React.FC<Props> = ({
             );
           })}
         </div>
+
+        {serviceAreaForCategory && <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 p-2"><div className="mb-2 px-2 text-xs font-semibold text-stone-500 dark:text-stone-400">اختر مكان تقديم المشروب لعرض الأصناف المخصصة له</div><div className="grid grid-cols-3 gap-1.5">{([{ id: 'lounge', label: 'صالة' }, { id: 'outdoor', label: 'خارجي' }, { id: 'takeaway', label: 'Take Away' }] as { id: ServiceMode; label: string }[]).map((area) => <button key={area.id} type="button" onClick={() => setServiceMode(area.id)} className={`rounded-lg px-3 py-2 text-sm font-bold ${serviceMode === area.id ? 'bg-stone-900 text-white dark:bg-amber-600 dark:text-stone-950' : 'bg-stone-100 text-stone-700 dark:bg-stone-800 dark:text-stone-200'}`}>{area.label}</button>)}</div></div>}
 
         {/* Low Stock Alert Strip for Active Category */}
         {activeCategoryLowStockNames.length > 0 && (
@@ -682,13 +687,13 @@ export const PosScreen: React.FC<Props> = ({
               </div>
             </div>
 
-            {activeProducts.length === 0 ? (
+            {areaProducts.length === 0 ? (
               <div className="text-center py-10 text-sm text-stone-500 dark:text-stone-400">
-                لا توجد مشروبات في هذه الفئة. يمكنك إضافتها وترتيبها من قسم «الإدارة».
+                لا توجد أصناف مخصصة لمكان التقديم المحدد في هذه الفئة. عدّل أماكن الصنف من قسم «الإدارة».
               </div>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2.5">
-                {activeProducts.map((prod) => (
+                {areaProducts.map((prod) => (
                   <button
                     key={prod.id}
                     type="button"

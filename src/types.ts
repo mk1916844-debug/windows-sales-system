@@ -56,6 +56,8 @@ export interface Product {
   costPrice: number;
   /** Optional roast options for weight-based coffee products */
   roastLevels?: RoastLevel[];
+  /** Serving areas where a product is available; absent means no area restriction (e.g. non-drinks). */
+  serviceModes?: ServiceMode[];
   /** Current stock in kilograms (for mode === 'weight') */
   stockKg?: number;
   /** Minimum stock threshold in kg for low-stock warning */

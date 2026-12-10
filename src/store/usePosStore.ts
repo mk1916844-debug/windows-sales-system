@@ -18,6 +18,7 @@ import {
   UserPermissions,
   Product,
   SaleRecord,
+  ServiceMode,
   ShopSettings,
 } from '../types';
 import { generateId } from '../utils/format';
@@ -39,10 +40,36 @@ function mergeSavedTables(savedTables: CafeTable[] | undefined, defaults: CafeTa
   });
 }
 
+function inferLegacyServiceMode(name: string): ServiceMode {
+  const normalized = name
+    .toLocaleLowerCase('ar')
+    .normalize('NFKC')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/\s+/g, ' ');
+  if (/take[\s_-]*away|تيك\s*ا?\s*واي|تيك\s*ا?\s*وي/.test(normalized)) return 'takeaway';
+  if (normalized.includes('صاله') || normalized.includes('lounge')) return 'lounge';
+  return 'outdoor';
+}
+
+function migrateLegacyDrinkServiceModes(products: Product[], categories: Category[]): Product[] {
+  const drinkCategoryIds = new Set(categories.filter((category) => category.mode === 'drink').map((category) => category.id));
+  return products.map((product) => {
+    if (!drinkCategoryIds.has(product.categoryId) || (Array.isArray(product.serviceModes) && product.serviceModes.length > 0)) {
+      return product;
+    }
+    return { ...product, serviceModes: [inferLegacyServiceMode(product.name)] };
+  });
+}
+
 function loadInitialState(): PosState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return createDefaultPosState();
+    if (!raw) {
+      const defaults = createDefaultPosState();
+      return { ...defaults, products: migrateLegacyDrinkServiceModes(defaults.products, defaults.categories) };
+    }
     const parsed = JSON.parse(raw) as Partial<PosState>;
     const defaults = createDefaultPosState();
     const rawCategories =
@@ -54,8 +81,12 @@ function loadInitialState(): PosState {
       rawCategories.push(freshJuiceCategory);
     }
     const rawProducts = Array.isArray(parsed.products) ? parsed.products : defaults.products;
+    const normalizedCategories = rawCategories.map((c, idx) => ({
+      ...c,
+      order: typeof c.order === 'number' ? c.order : idx + 1,
+    }));
     const catCounters = new Map<string, number>();
-    const normalizedProducts = rawProducts.map((p) => {
+    const normalizedProducts = migrateLegacyDrinkServiceModes(rawProducts, normalizedCategories).map((p) => {
       const nextOrd = (catCounters.get(p.categoryId) || 0) + 1;
       catCounters.set(p.categoryId, nextOrd);
       return {
@@ -65,10 +96,7 @@ function loadInitialState(): PosState {
     });
 
     return {
-      categories: rawCategories.map((c, idx) => ({
-        ...c,
-        order: typeof c.order === 'number' ? c.order : idx + 1,
-      })),
+      categories: normalizedCategories,
       products: normalizedProducts,
       sales: Array.isArray(parsed.sales) ? parsed.sales : [],
       expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
@@ -104,7 +132,8 @@ function loadInitialState(): PosState {
       },
     };
   } catch {
-    return createDefaultPosState();
+    const defaults = createDefaultPosState();
+    return { ...defaults, products: migrateLegacyDrinkServiceModes(defaults.products, defaults.categories) };
   }
 }
 
@@ -1162,7 +1191,7 @@ export function usePosStore() {
         ...parsed,
         users: Array.isArray(parsed.users) && parsed.users.length ? parsed.users.map((user) => ({ ...defaults.users[0], ...user, loginEnabled: user.loginEnabled ?? true, permissions: { ...EMPLOYEE_PERMISSION_DEFAULTS, ...(user.isOwner ? defaults.users[0].permissions : {}), ...(user.permissions || {}) } })) : defaults.users,
         categories: importedCategories,
-        products: parsed.products,
+        products: migrateLegacyDrinkServiceModes(parsed.products, importedCategories),
         sales: Array.isArray(parsed.sales) ? parsed.sales : [],
         expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
         customers: Array.isArray(parsed.customers) ? parsed.customers : defaults.customers,
@@ -1188,6 +1217,7 @@ export function usePosStore() {
 
   const resetAllData = () => {
     const fresh = createDefaultPosState();
+    fresh.products = migrateLegacyDrinkServiceModes(fresh.products, fresh.categories);
     setState(fresh);
   };
 
