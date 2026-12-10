@@ -429,7 +429,7 @@ export function createDefaultPosState(): PosState {
         canSell: true, canInventory: true, canExpenses: true, canCredit: true,
         canCloseShift: true, canViewReports: true, canViewCosts: true,
         canManagePrices: true, canManageSettings: true, canManageUsers: true,
-        canVoidSales: true, canApplyDiscount: true, canViewAttendance: true,
+        canVoidSales: true, canApplyDiscount: true, canViewAttendance: true, canManageAttendance: true,
       },
     }],
     settings: {

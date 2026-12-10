@@ -29,6 +29,7 @@ const EMPLOYEE_PERMISSION_DEFAULTS = {
   canCloseShift: false, canViewReports: false, canViewCosts: false,
   canManagePrices: false, canManageSettings: false, canManageUsers: false,
   canVoidSales: false, canApplyDiscount: false, canViewAttendance: false,
+  canManageAttendance: false,
 };
 
 function mergeSavedTables(savedTables: CafeTable[] | undefined, defaults: CafeTable[]): CafeTable[] {
@@ -81,6 +82,7 @@ function loadInitialState(): PosState {
         ? parsed.users.map((user) => ({
             ...defaults.users[0],
             ...user,
+            loginEnabled: user.loginEnabled ?? true,
             permissions: { ...EMPLOYEE_PERMISSION_DEFAULTS, ...(user.isOwner ? defaults.users[0].permissions : {}), ...(user.permissions || {}) },
           }))
         : [{
@@ -325,6 +327,7 @@ export function usePosStore() {
       paymentBreakdown: params.paymentBreakdown,
       serviceMode: params.serviceMode,
       tableNumber: params.tableNumber,
+      tableBillEditHistory: params.tableBillEditHistory,
     };
 
     setState((prev) => {
@@ -1000,10 +1003,11 @@ export function usePosStore() {
   // --- SETTINGS & ADMIN AUTH ---
   const canAccessAdmin = (permissions: UserPermissions) =>
     permissions.canViewReports || permissions.canInventory || permissions.canManagePrices ||
-    permissions.canManageSettings || permissions.canManageUsers || permissions.canVoidSales || permissions.canViewAttendance;
+    permissions.canManageSettings || permissions.canManageUsers || permissions.canVoidSales ||
+    permissions.canViewAttendance || permissions.canManageAttendance;
 
   const loginUser = (username: string, password: string): PosUser | null => {
-    const user = state.users.find((candidate) => candidate.active &&
+    const user = state.users.find((candidate) => candidate.active && candidate.loginEnabled !== false &&
       (candidate.username.trim().toLowerCase() === username.trim().toLowerCase() || candidate.email?.trim().toLowerCase() === username.trim().toLowerCase()) &&
       candidate.password === password);
     if (!user) return null;
@@ -1043,7 +1047,7 @@ export function usePosStore() {
   };
 
   const verifyAdminLogin = (username: string, password: string): boolean => {
-    const ok = state.users.some((user) => user.active && canAccessAdmin(user.permissions) &&
+    const ok = state.users.some((user) => user.active && user.loginEnabled !== false && canAccessAdmin(user.permissions) &&
       (user.username.trim().toLowerCase() === username.trim().toLowerCase() || user.email?.trim().toLowerCase() === username.trim().toLowerCase()) && user.password === password) ||
       (username.trim().toLowerCase() === state.settings.adminUsername.trim().toLowerCase() && password === state.settings.adminPassword);
     if (ok) setIsAdminUnlocked(true);
@@ -1052,16 +1056,48 @@ export function usePosStore() {
 
   const lockAdmin = () => setIsAdminUnlocked(false);
 
-  const addEmployee = (input: { displayName: string; username: string; password: string; permissions: UserPermissions }): boolean => {
+  const addEmployee = (input: { displayName: string; loginEnabled: boolean; username: string; password: string; permissions: UserPermissions }): boolean => {
     if (!currentUser?.isOwner) return false;
     const username = input.username.trim();
-    if (!input.displayName.trim() || username.length < 3 || input.password.length < 4 ||
-      state.users.some((user) => user.username.toLowerCase() === username.toLowerCase())) return false;
+    if (!input.displayName.trim()) return false;
+    if (input.loginEnabled && ((!input.permissions.canSell && !input.permissions.canCloseShift) || username.length < 3 || input.password.length < 4 ||
+      state.users.some((user) => user.loginEnabled !== false && user.username.toLowerCase() === username.toLowerCase()))) return false;
     setState((prev) => ({ ...prev, users: [...prev.users, {
-      id: generateId('user'), displayName: input.displayName.trim(), username,
-      password: input.password, active: true, isOwner: false,
-      permissions: { ...input.permissions }, createdAt: new Date().toISOString(),
+      id: generateId('user'), displayName: input.displayName.trim(), username: input.loginEnabled ? username : '',
+      password: input.loginEnabled ? input.password : '', loginEnabled: input.loginEnabled,
+      active: true, isOwner: false,
+      permissions: input.loginEnabled ? { ...input.permissions } : { ...EMPLOYEE_PERMISSION_DEFAULTS },
+      createdAt: new Date().toISOString(),
     }] }));
+    return true;
+  };
+
+  const canManageAttendance = () => Boolean(currentUser && (currentUser.isOwner || currentUser.permissions.canManageAttendance));
+
+  const manualClockIn = (employeeId: string): boolean => {
+    if (!canManageAttendance()) return false;
+    const employee = state.users.find((user) => user.id === employeeId && user.active && !user.isOwner && user.loginEnabled === false);
+    if (!employee || state.attendance.some((record) => record.userId === employeeId && !record.loggedOutAt)) return false;
+    const record: AttendanceRecord = {
+      id: generateId('attendance'), userId: employee.id, userName: employee.displayName,
+      loggedInAt: new Date().toISOString(), shiftId: state.settings.currentShiftId,
+      startedById: currentUser!.id, startedByName: currentUser!.displayName,
+    };
+    setState((prev) => prev.attendance.some((item) => item.userId === employeeId && !item.loggedOutAt)
+      ? prev
+      : { ...prev, attendance: [record, ...prev.attendance] });
+    return true;
+  };
+
+  const manualClockOut = (attendanceId: string): boolean => {
+    if (!canManageAttendance()) return false;
+    const record = state.attendance.find((item) => item.id === attendanceId && !item.loggedOutAt);
+    const employee = record && state.users.find((user) => user.id === record.userId && user.loginEnabled === false && !user.isOwner);
+    if (!record || !employee) return false;
+    const loggedOutAt = new Date().toISOString();
+    setState((prev) => ({ ...prev, attendance: prev.attendance.map((item) => item.id === attendanceId && !item.loggedOutAt
+      ? { ...item, loggedOutAt, closedById: currentUser!.id, closedByName: currentUser!.displayName }
+      : item) }));
     return true;
   };
 
@@ -1082,7 +1118,7 @@ export function usePosStore() {
   const deleteEmployee = (id: string): boolean => {
     if (!currentUser?.isOwner) return false;
     const target = state.users.find((user) => user.id === id);
-    if (!target || target.isOwner || currentUser?.id === id) return false;
+    if (!target || target.isOwner || currentUser?.id === id || state.attendance.some((record) => record.userId === id && !record.loggedOutAt)) return false;
     setState((prev) => ({ ...prev, users: prev.users.filter((user) => user.id !== id) }));
     return true;
   };
@@ -1124,7 +1160,7 @@ export function usePosStore() {
       setState({
         ...defaults,
         ...parsed,
-        users: Array.isArray(parsed.users) && parsed.users.length ? parsed.users.map((user) => ({ ...defaults.users[0], ...user, permissions: { ...EMPLOYEE_PERMISSION_DEFAULTS, ...(user.isOwner ? defaults.users[0].permissions : {}), ...(user.permissions || {}) } })) : defaults.users,
+        users: Array.isArray(parsed.users) && parsed.users.length ? parsed.users.map((user) => ({ ...defaults.users[0], ...user, loginEnabled: user.loginEnabled ?? true, permissions: { ...EMPLOYEE_PERMISSION_DEFAULTS, ...(user.isOwner ? defaults.users[0].permissions : {}), ...(user.permissions || {}) } })) : defaults.users,
         categories: importedCategories,
         products: parsed.products,
         sales: Array.isArray(parsed.sales) ? parsed.sales : [],
@@ -1166,6 +1202,8 @@ export function usePosStore() {
     logoutUser,
     updateOwnCredentials,
     addEmployee,
+    manualClockIn,
+    manualClockOut,
     updateEmployee,
     deleteEmployee,
     updateTable,

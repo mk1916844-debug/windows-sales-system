@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowLeftRight, Check, Plus, Split, Users, X } from 'lucide-react';
+import { ArrowLeftRight, Check, Minus, Pencil, Plus, Split, Trash2, Users, X } from 'lucide-react';
 import {
   CafeTable, CartItem, Category, CompleteSaleInput, ImmediatePaymentMethod, PosUser,
-  Product, RoastLevel, SaleRecord, TableBill, TableBillShare, TablePayment,
+  Product, RoastLevel, SaleRecord, TableBill, TableBillEdit, TableBillShare, TablePayment,
 } from '../types';
 import { formatCurrency, generateId } from '../utils/format';
 
@@ -52,6 +52,8 @@ export const TablesView: React.FC<Props> = ({ tables, categories, products, staf
   const [guestCount, setGuestCount] = useState('2');
   const [serviceMode, setServiceMode] = useState<'lounge' | 'outdoor'>('lounge');
   const [staffId, setStaffId] = useState(currentUser.isOwner ? '' : currentUser.id);
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editItemDraft, setEditItemDraft] = useState<{ qty: string; roast: string; grind: string; note: string }>({ qty: '1', roast: '', grind: '', note: '' });
 
   const selectedTable = tables.find(t => t.number === selectedNumber);
   const categoriesSorted = useMemo(() => [...categories].sort((a, b) => a.order - b.order), [categories]);
@@ -64,6 +66,20 @@ export const TablesView: React.FC<Props> = ({ tables, categories, products, staf
   const update = (table: CafeTable, changes: Partial<CafeTable>) => onUpdateTable(table.number, changes);
   const changeBill = (table: CafeTable, billId: string, transform: (bill: TableBill) => TableBill, extra: Partial<CafeTable> = {}) =>
     update(table, { ...extra, bills: table.bills.map(b => b.id === billId ? transform(b) : b) });
+  const auditEntry = (action: TableBillEdit['action'], itemName: string, details: string): TableBillEdit => ({
+    id: generateId('bill-edit'), editedAt: new Date().toISOString(), actorId: currentUser.id,
+    actorName: currentUser.displayName, action, itemName, details,
+  });
+  const canKeepBillFloor = (bill: TableBill, items: CartItem[]) => {
+    const nextTotal = totalOf(items);
+    const paid = paidOf(bill);
+    const shares = (bill.shares ?? []).reduce((sum, share) => sum + share.amount, 0);
+    if (nextTotal + 0.01 < Math.max(paid, shares)) {
+      setMessage(`لا يمكن خفض إجمالي الفاتورة عن المدفوع (${formatCurrency(paid)}) أو مجموع حصص الضيوف (${formatCurrency(shares)})`);
+      return false;
+    }
+    return true;
+  };
   const openTable = (table: CafeTable) => {
     setSelectedNumber(table.number); setCustomer(table.customerName ?? ''); setGuestCount(String(table.guestCount ?? 2));
     setSelectedBillId(table.bills[0]?.id ?? ''); setServiceMode(table.serviceMode ?? 'lounge'); setStaffId(table.assignedStaffId ?? (currentUser.isOwner ? '' : currentUser.id));
@@ -91,7 +107,8 @@ export const TablesView: React.FC<Props> = ({ tables, categories, products, staf
       note: activeCategory.mode === 'drink' && sugar !== 'بدون تحديد' ? `سكر: ${sugar}` : undefined };
     const bills = selectedTable.bills.length ? selectedTable.bills : [bill];
     const target = bills.find((b) => b.id === bill.id) ?? bills[0];
-    update(selectedTable, { status: 'active', serviceMode, openedAt: selectedTable.openedAt ?? new Date().toISOString(), bills: bills.map(b => b.id === target.id ? { ...b, items: [...b.items, item] } : b) });
+    const edit = auditEntry('add_item', item.name, `أضيف ${count} × ${item.name}${item.note ? ` (${item.note})` : ''}`);
+    update(selectedTable, { status: 'active', serviceMode, openedAt: selectedTable.openedAt ?? new Date().toISOString(), bills: bills.map(b => b.id === target.id ? { ...b, items: [...b.items, item], editHistory: [...(b.editHistory ?? []), edit] } : b) });
     setSelectedBillId(target.id);
     setQty('1');
   };
@@ -107,7 +124,7 @@ export const TablesView: React.FC<Props> = ({ tables, categories, products, staf
     const breakdown: Partial<Record<ImmediatePaymentMethod, number>> = {};
     bill.payments.forEach(p => { breakdown[p.method] = (breakdown[p.method] ?? 0) + p.amount; });
     const mostUsed = methods.reduce((best, method) => (breakdown[method] ?? 0) > (breakdown[best] ?? 0) ? method : best, 'cash');
-    const sale = onCompleteSale({ items: bill.items, paymentMethod: mostUsed, paymentBreakdown: breakdown, serviceMode: table.serviceMode, tableNumber: table.number });
+    const sale = onCompleteSale({ items: bill.items, tableBillEditHistory: bill.editHistory ?? [], paymentMethod: mostUsed, paymentBreakdown: breakdown, serviceMode: table.serviceMode, tableNumber: table.number });
     if (!sale) { setMessage('تعذر إتمام البيع'); return; }
     onPrintSale(sale);
     const remaining = table.bills.filter(b => b.id !== bill.id);
@@ -115,13 +132,52 @@ export const TablesView: React.FC<Props> = ({ tables, categories, products, staf
     setMessage('تم إغلاق الفاتورة');
   };
   const splitItems = (table: CafeTable, bill: TableBill) => {
-    if (bill.payments.length) { setMessage('انقل الأصناف لفواتير منفصلة قبل تسجيل أي دفعات'); return; }
+    if (bill.payments.length || bill.shares?.length) { setMessage('لا يمكن فصل الأصناف بعد تسجيل دفعات أو حصص ضيوف'); return; }
     const moved = bill.items.filter(i => selectedItems.includes(i.id));
     if (!moved.length) return;
-    const newOne = { ...newBill(splitName.trim() || `فاتورة ${table.bills.length + 1}`), items: moved };
-    update(table, { bills: [...table.bills.map(b => b.id === bill.id ? { ...b, items: b.items.filter(i => !selectedItems.includes(i.id)) } : b), newOne] });
+    const remainingItems = bill.items.filter(i => !selectedItems.includes(i.id));
+    if (!canKeepBillFloor(bill, remainingItems)) return;
+    const edit = auditEntry('split_items', moved.map(i => i.name).join('، '), `تم نقل ${moved.length} صنف إلى فاتورة جديدة`);
+    const newOne: TableBill = { ...newBill(splitName.trim() || `فاتورة ${table.bills.length + 1}`), items: moved, editHistory: [edit] };
+    update(table, { bills: [...table.bills.map(b => b.id === bill.id ? { ...b, items: remainingItems, editHistory: [...(b.editHistory ?? []), edit] } : b), newOne] });
     setSelectedBillId(newOne.id);
     setSelectedItems([]); setSplitName('');
+  };
+  const setItemQuantity = (table: CafeTable, bill: TableBill, item: CartItem, quantity: number) => {
+    const nextQty = Math.max(1, Math.floor(quantity));
+    if (nextQty === item.qty) return;
+    const items = bill.items.map(i => i.id === item.id ? { ...i, qty: nextQty, lineTotal: Number((i.unitPrice * nextQty).toFixed(2)), costTotal: Number((i.costTotal / Math.max(1, i.qty) * nextQty).toFixed(2)) } : i);
+    if (!canKeepBillFloor(bill, items)) return;
+    const edit = auditEntry('edit_item', item.name, `تغيير الكمية من ${item.qty} إلى ${nextQty}`);
+    changeBill(table, bill.id, b => ({ ...b, items, editHistory: [...(b.editHistory ?? []), edit] }));
+  };
+  const openItemEditor = (item: CartItem) => {
+    setEditingItemId(item.id);
+    setEditItemDraft({ qty: String(item.qty), roast: item.roast ?? '', grind: item.grind ?? '', note: item.note ?? '' });
+  };
+  const saveItemEdit = (table: CafeTable, bill: TableBill, item: CartItem) => {
+    const qtyValue = Number(editItemDraft.qty);
+    if (!Number.isInteger(qtyValue) || qtyValue < 1) { setMessage('أدخل كمية صحيحة أكبر من صفر'); return; }
+    const updated = { ...item, qty: qtyValue,
+      roast: item.mode === 'weight' ? (editItemDraft.roast as RoastLevel) || undefined : item.roast,
+      grind: item.mode === 'weight' ? editItemDraft.grind || undefined : item.grind,
+      note: editItemDraft.note.trim() || undefined,
+      lineTotal: Number((item.unitPrice * qtyValue).toFixed(2)),
+      costTotal: Number((item.costTotal / Math.max(1, item.qty) * qtyValue).toFixed(2)),
+    };
+    const items = bill.items.map(i => i.id === item.id ? updated : i);
+    if (!canKeepBillFloor(bill, items)) return;
+    const changes = [`الكمية ${item.qty} ← ${updated.qty}`, item.roast !== updated.roast ? `التحميص ${item.roast ?? '—'} ← ${updated.roast ?? '—'}` : '', item.grind !== updated.grind ? `الطحن ${item.grind ?? '—'} ← ${updated.grind ?? '—'}` : '', item.note !== updated.note ? `التخصيص ${item.note ?? '—'} ← ${updated.note ?? '—'}` : ''].filter(Boolean).join('؛ ');
+    if (changes) changeBill(table, bill.id, b => ({ ...b, items, editHistory: [...(b.editHistory ?? []), auditEntry('edit_item', item.name, changes)] }));
+    setEditingItemId(null);
+  };
+  const removeBillItem = (table: CafeTable, bill: TableBill, item: CartItem) => {
+    const items = bill.items.filter(i => i.id !== item.id);
+    if (!canKeepBillFloor(bill, items)) return;
+    const edit = auditEntry('remove_item', item.name, `حذف الصنف (${item.qty} × ${item.name})`);
+    changeBill(table, bill.id, b => ({ ...b, items, editHistory: [...(b.editHistory ?? []), edit] }));
+    setSelectedItems(value => value.filter(id => id !== item.id));
+    if (editingItemId === item.id) setEditingItemId(null);
   };
   const addBill = (table: CafeTable) => {
     const bill = newBill(`فاتورة ${table.bills.length + 1}`);
@@ -176,12 +232,13 @@ export const TablesView: React.FC<Props> = ({ tables, categories, products, staf
         </div>
         <div className="space-y-4 lg:col-span-3"><div className="rounded-xl border border-stone-200 bg-white p-4 dark:border-stone-800 dark:bg-stone-900"><h3 className="mb-3 font-bold">إضافة طلب</h3><div className="mb-3 flex flex-wrap gap-2">{categoriesSorted.map(c => <button key={c.id} type="button" onClick={() => { setCategoryId(c.id); setProductId(''); }} className={`${buttonClass} ${c.id === activeCategory?.id ? 'bg-amber-600 text-white' : 'bg-stone-100 dark:bg-stone-800'}`}>{c.name}</button>)}</div><div className="grid grid-cols-2 gap-2 sm:grid-cols-3"><select className={inputClass} value={chosenProduct?.id ?? ''} onChange={e => setProductId(e.target.value)}>{categoryProducts.map(p => <option key={p.id} value={p.id}>{p.name} · {formatCurrency(p.price)}{activeCategory?.mode === 'weight' ? '/كجم' : ''}</option>)}</select>{activeCategory?.mode === 'weight' && <><select className={inputClass} value={grams} onChange={e => setGrams(e.target.value)}><option value="125">١٢٥ جم</option><option value="250">٢٥٠ جم</option><option value="500">٥٠٠ جم</option><option value="1000">١ كجم</option></select><select className={inputClass} value={roast} onChange={e => setRoast(e.target.value as RoastLevel)}>{(chosenProduct?.roastLevels?.length ? chosenProduct.roastLevels : ['فاتح', 'وسط', 'غامق'] as RoastLevel[]).map(r => <option key={r} value={r}>تحميص {r}</option>)}</select><select className={inputClass} value={grind} onChange={e => setGrind(e.target.value)}><option value="">بدون طحن</option><option value="ناعم">طحن ناعم</option><option value="وسط">طحن وسط</option><option value="خشن">طحن خشن</option></select></>}{activeCategory?.mode === 'drink' && <select className={inputClass} value={sugar} onChange={e => setSugar(e.target.value)}>{['بدون تحديد', 'سادة', 'عالريحة', 'مظبوط', 'مانو', 'زيادة'].map(s => <option key={s}>{s}</option>)}</select>}<input className={inputClass} type="number" min="1" value={qty} onChange={e => setQty(e.target.value)} placeholder="الكمية" /><button type="button" onClick={addProduct} disabled={!chosenProduct} className={`${buttonClass} flex items-center justify-center gap-1 bg-emerald-700 text-white disabled:opacity-40`}><Plus className="h-4 w-4" /> إضافة للفاتورة</button></div></div>
           <div className="flex flex-wrap gap-2 rounded-xl border border-stone-200 bg-white p-3 dark:border-stone-800 dark:bg-stone-900"><select className={`${inputClass} max-w-xs`} value={selectedBillId} onChange={e => setSelectedBillId(e.target.value)}><option value="">اختر الفاتورة لإضافة الأصناف</option>{editDialog.bills.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}</select><button type="button" onClick={() => addBill(editDialog)} className={`${buttonClass} bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300`}>فاتورة جديدة</button></div>
-          {editDialog.bills.map(bill => { const total = totalOf(bill.items), paid = paidOf(bill), remaining = total - paid; return <section key={bill.id} className="rounded-xl border border-stone-200 bg-white p-4 dark:border-stone-800 dark:bg-stone-900"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">{bill.name}</h3><div className="text-sm">الإجمالي <b>{formatCurrency(total)}</b> · مدفوع {formatCurrency(paid)} · باقي <b className="text-amber-700">{formatCurrency(remaining)}</b></div></div>{bill.items.length === 0 ? <p className="py-4 text-center text-sm text-stone-500">لسه مفيش أصناف في الفاتورة</p> : <div className="mt-3 divide-y divide-stone-100 dark:divide-stone-800">{bill.items.map(item => <label key={item.id} className="flex items-center gap-2 py-2 text-sm"><input type="checkbox" checked={selectedItems.includes(item.id)} onChange={e => setSelectedItems(v => e.target.checked ? [...v, item.id] : v.filter(id => id !== item.id))} /><span className="min-w-0 flex-1"><b>{item.name}</b><span className="mr-2 text-xs text-stone-500">{item.qty} × {item.mode === 'weight' ? `${item.weightGrams}جم ${item.roast ?? ''}` : ''}{item.grind ? ` · ${item.grind}` : ''}{item.note ? ` · ${item.note}` : ''}</span></span><span>{formatCurrency(item.lineTotal)}</span></label>)}</div>}
+          {editDialog.bills.map(bill => { const total = totalOf(bill.items), paid = paidOf(bill), remaining = total - paid; return <section key={bill.id} className="rounded-xl border border-stone-200 bg-white p-4 dark:border-stone-800 dark:bg-stone-900"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">{bill.name}</h3><div className="text-sm">الإجمالي <b>{formatCurrency(total)}</b> · مدفوع {formatCurrency(paid)} · باقي <b className="text-amber-700">{formatCurrency(remaining)}</b></div></div>{bill.items.length === 0 ? <p className="py-4 text-center text-sm text-stone-500">لسه مفيش أصناف في الفاتورة</p> : <div className="mt-3 divide-y divide-stone-100 dark:divide-stone-800">{bill.items.map(item => <div key={item.id} className="py-2 text-sm"><div className="flex flex-wrap items-center gap-2"><input type="checkbox" aria-label={`تحديد ${item.name} للفصل`} checked={selectedItems.includes(item.id)} onChange={e => setSelectedItems(v => e.target.checked ? [...v, item.id] : v.filter(id => id !== item.id))} /><span className="min-w-0 flex-1"><b>{item.name}</b><span className="mr-2 text-xs text-stone-500">{item.mode === 'weight' ? `${item.weightGrams}جم ${item.roast ?? ''}` : ''}{item.grind ? ` · ${item.grind}` : ''}{item.note ? ` · ${item.note}` : ''}</span></span><button type="button" title="تقليل الكمية" aria-label={`تقليل كمية ${item.name}`} onClick={() => setItemQuantity(editDialog, bill, item, item.qty - 1)} className="rounded bg-stone-100 p-1.5 dark:bg-stone-800"><Minus className="h-3.5 w-3.5" /></button><span className="min-w-7 text-center font-semibold">{item.qty}</span><button type="button" title="زيادة الكمية" aria-label={`زيادة كمية ${item.name}`} onClick={() => setItemQuantity(editDialog, bill, item, item.qty + 1)} className="rounded bg-stone-100 p-1.5 dark:bg-stone-800"><Plus className="h-3.5 w-3.5" /></button><span className="min-w-20 text-left">{formatCurrency(item.lineTotal)}</span><button type="button" title="تعديل الصنف" aria-label={`تعديل ${item.name}`} onClick={() => editingItemId === item.id ? setEditingItemId(null) : openItemEditor(item)} className="rounded bg-amber-100 p-1.5 text-amber-900 dark:bg-amber-950 dark:text-amber-300"><Pencil className="h-3.5 w-3.5" /></button><button type="button" title="حذف الصنف" aria-label={`حذف ${item.name}`} onClick={() => removeBillItem(editDialog, bill, item)} className="rounded bg-red-100 p-1.5 text-red-800 dark:bg-red-950 dark:text-red-300"><Trash2 className="h-3.5 w-3.5" /></button></div>{editingItemId === item.id && <div className="mt-2 grid grid-cols-1 gap-2 rounded-lg bg-stone-50 p-3 dark:bg-stone-950 sm:grid-cols-2">{item.mode === 'weight' && <><label className="text-xs">درجة التحميص<select className={`${inputClass} mt-1`} value={editItemDraft.roast} onChange={e => setEditItemDraft(d => ({ ...d, roast: e.target.value }))}>{(['فاتح', 'وسط', 'غامق'] as RoastLevel[]).map(r => <option key={r} value={r}>{r}</option>)}</select></label><label className="text-xs">درجة الطحن<input className={`${inputClass} mt-1`} value={editItemDraft.grind} onChange={e => setEditItemDraft(d => ({ ...d, grind: e.target.value }))} placeholder="مثل: ناعم، وسط، خشن" /></label></>}<label className="text-xs">الكمية<input className={`${inputClass} mt-1`} type="number" min="1" step="1" value={editItemDraft.qty} onChange={e => setEditItemDraft(d => ({ ...d, qty: e.target.value }))} /></label><label className="text-xs">ملاحظة / تخصيص<input className={`${inputClass} mt-1`} value={editItemDraft.note} onChange={e => setEditItemDraft(d => ({ ...d, note: e.target.value }))} placeholder="مثال: سكر زيادة" /></label><div className="flex gap-2 sm:col-span-2"><button type="button" onClick={() => saveItemEdit(editDialog, bill, item)} className="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white">حفظ التعديل</button><button type="button" onClick={() => setEditingItemId(null)} className="rounded-lg bg-stone-200 px-3 py-2 text-xs dark:bg-stone-800">إلغاء</button></div></div>}</div>)}</div>}
             <div className="mt-3 flex flex-wrap gap-2 border-t border-stone-100 pt-3 dark:border-stone-800"><input className={`${inputClass} max-w-44`} placeholder="اسم الفاتورة الجديدة" value={splitName} onChange={e => setSplitName(e.target.value)} /><button type="button" onClick={() => splitItems(editDialog, bill)} className="rounded-lg bg-indigo-100 px-3 py-2 text-xs font-semibold text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300"><Split className="ml-1 inline h-3.5 w-3.5" />فصل المحدد لفاتورة</button><button type="button" onClick={() => equalShares(editDialog, bill)} className="rounded-lg bg-stone-100 px-3 py-2 text-xs font-semibold dark:bg-stone-800"><Users className="ml-1 inline h-3.5 w-3.5" />تقسيم بالتساوي على {guestCount} ضيوف</button></div>
             <div className="mt-2 flex flex-wrap gap-2"><input className={`${inputClass} max-w-36`} placeholder="اسم الضيف" value={shareName} onChange={e => setShareName(e.target.value)} /><input className={`${inputClass} max-w-32`} type="number" min="0.01" step="0.01" placeholder="حصة الضيف" value={shareAmount} onChange={e => setShareAmount(e.target.value)} /><button type="button" onClick={() => addShare(editDialog, bill)} className="rounded-lg bg-indigo-100 px-3 py-2 text-xs font-semibold text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300">إضافة حصة ضيف</button></div>
             {!!bill.shares?.length && <div className="mt-2 space-y-1 rounded-lg bg-stone-50 p-2 dark:bg-stone-950"><div className="text-xs font-bold">حصص الضيوف</div>{bill.shares.map(share => { const sharePaid = bill.payments.filter(p => p.payerName === share.name).reduce((s, p) => s + p.amount, 0); return <div key={share.id} className="flex flex-wrap items-center gap-2 text-xs"><span className="min-w-20 flex-1">{share.name}: {formatCurrency(share.amount)} (باقي {formatCurrency(Math.max(0, share.amount - sharePaid))})</span><input className="w-24 rounded border border-stone-300 bg-white px-2 py-1 dark:border-stone-700 dark:bg-stone-900" type="number" min="0.01" max={Math.max(0, share.amount - sharePaid)} step="0.01" placeholder="المبلغ" value={paymentAmount} onChange={e => setPaymentAmount(e.target.value)} /><select className="rounded border border-stone-300 bg-white p-1 dark:border-stone-700 dark:bg-stone-900" value={paymentMethod} onChange={e => setPaymentMethod(e.target.value as ImmediatePaymentMethod)}>{methods.map(m => <option key={m} value={m}>{methodLabel[m]}</option>)}</select><button type="button" onClick={() => { const amount = Number(paymentAmount) || Math.min(share.amount - sharePaid, remaining); if (amount > share.amount - sharePaid + 0.01) { setMessage('المبلغ أكبر من باقي حصة الضيف'); return; } addPayment(editDialog, bill, amount, share.name, paymentMethod); setPaymentAmount(''); }} className="rounded bg-emerald-700 px-2 py-1 text-white">دفع</button></div>; })}</div>}
             <div className="mt-3 flex flex-wrap gap-2"><input className={`${inputClass} max-w-36`} placeholder="اسم الدافع" value={payerName} onChange={e => setPayerName(e.target.value)} /><input className={`${inputClass} max-w-32`} type="number" min="0.01" step="0.01" placeholder="مبلغ الدفع" value={paymentAmount} onChange={e => setPaymentAmount(e.target.value)} /><select className={`${inputClass} max-w-40`} value={paymentMethod} onChange={e => setPaymentMethod(e.target.value as ImmediatePaymentMethod)}>{methods.map(m => <option key={m} value={m}>{methodLabel[m]}</option>)}</select><button type="button" onClick={() => { addPayment(editDialog, bill, Number(paymentAmount), payerName, paymentMethod); setPaymentAmount(''); }} disabled={!paymentAmount || Number(paymentAmount) <= 0} className="rounded-lg bg-emerald-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-40">تسجيل دفعة جزئية</button><button type="button" onClick={() => settleBill(editDialog, bill)} disabled={!bill.items.length || Math.abs(remaining) > 0.01} className="flex items-center gap-1 rounded-lg bg-amber-600 px-3 py-2 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-40"><Check className="h-4 w-4" />إتمام البيع</button></div>
             {!!bill.payments.length && <div className="mt-3 text-xs text-stone-500">الدفعات: {bill.payments.map(p => `${p.payerName || p.paidByName || 'دافع'} ${formatCurrency(p.amount)} (${methodLabel[p.method]})`).join(' · ')}</div>}
+            {!!bill.editHistory?.length && <details className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs dark:border-amber-900 dark:bg-amber-950/30"><summary className="cursor-pointer font-bold">سجل تعديلات الفاتورة ({bill.editHistory.length})</summary><ol className="mt-2 space-y-1">{bill.editHistory.slice().reverse().map(edit => <li key={edit.id}>{new Date(edit.editedAt).toLocaleString('ar-EG')} — <b>{edit.actorName}</b>: {edit.details}</li>)}</ol></details>}
           </section>; })}
         </div>
       </div>{message && <div className="border-t border-stone-200 px-4 py-3 text-sm text-emerald-700 dark:border-stone-800 dark:text-emerald-400">{message}</div>}

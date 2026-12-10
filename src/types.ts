@@ -22,6 +22,7 @@ export interface UserPermissions {
   canVoidSales: boolean;
   canApplyDiscount: boolean;
   canViewAttendance: boolean;
+  canManageAttendance: boolean;
 }
 
 export interface PosUser {
@@ -30,6 +31,8 @@ export interface PosUser {
   username: string;
   email?: string;
   password: string;
+  /** Existing saved accounts default to login-enabled; manual staff have no credentials. */
+  loginEnabled?: boolean;
   active: boolean;
   isOwner?: boolean;
   permissions: UserPermissions;
@@ -113,12 +116,24 @@ export interface TableBillShare {
   amount: number;
 }
 
+export interface TableBillEdit {
+  id: string;
+  editedAt: string;
+  actorId: string;
+  actorName: string;
+  action: 'add_item' | 'edit_item' | 'remove_item' | 'split_items';
+  itemName: string;
+  details: string;
+}
+
 export interface TableBill {
   id: string;
   name: string;
   items: CartItem[];
   payments: TablePayment[];
   shares?: TableBillShare[];
+  /** Optional for legacy bills; preserved in finalized sale history. */
+  editHistory?: TableBillEdit[];
 }
 
 export interface CafeTable {
@@ -138,6 +153,7 @@ export interface CompleteSaleInput {
   items: CartItem[];
   paymentMethod: PaymentMethod;
   customerId?: string;
+  tableBillEditHistory?: TableBillEdit[];
   paidNow?: number;
   downPaymentMethod?: ImmediatePaymentMethod;
   discount?: number;
@@ -153,6 +169,7 @@ export interface SaleRecord {
   receiptNo: number;
   timestamp: string;
   items: CartItem[];
+  tableBillEditHistory?: TableBillEdit[];
   total: number;
   totalCost: number;
   paymentMethod: PaymentMethod;

@@ -169,11 +169,11 @@ export default function App() {
     triggerPrint({ type: 'period_report', report });
 
   const activeUser = store.currentUser;
-  const permissions: UserPermissions = activeUser?.isOwner ? activeUser.permissions : { ...(activeUser?.permissions ?? { canSell: false, canInventory: false, canExpenses: false, canCredit: false, canCloseShift: false, canViewReports: false, canViewCosts: false, canManagePrices: false, canManageSettings: false, canManageUsers: false, canVoidSales: false, canApplyDiscount: false, canViewAttendance: false }), canManageUsers: false };
-  const attendanceOnly = Boolean(activeUser && !activeUser.isOwner && !permissions.canSell && !permissions.canInventory && !permissions.canExpenses && !permissions.canCredit && !permissions.canCloseShift && !permissions.canViewReports && !permissions.canManagePrices && !permissions.canManageSettings && !permissions.canManageUsers && !permissions.canVoidSales);
+  const permissions: UserPermissions = activeUser?.isOwner ? activeUser.permissions : { ...(activeUser?.permissions ?? { canSell: false, canInventory: false, canExpenses: false, canCredit: false, canCloseShift: false, canViewReports: false, canViewCosts: false, canManagePrices: false, canManageSettings: false, canManageUsers: false, canVoidSales: false, canApplyDiscount: false, canViewAttendance: false, canManageAttendance: false }), canManageUsers: false };
+  const attendanceOnly = Boolean(activeUser && !activeUser.isOwner && !permissions.canSell && !permissions.canInventory && !permissions.canExpenses && !permissions.canCredit && !permissions.canCloseShift && !permissions.canViewReports && !permissions.canManagePrices && !permissions.canManageSettings && !permissions.canManageUsers && !permissions.canVoidSales && !permissions.canViewAttendance && !permissions.canManageAttendance);
   const canOpenAdmin = Boolean(permissions && (
     permissions.canViewReports || permissions.canInventory || permissions.canManagePrices ||
-    permissions.canManageSettings || permissions.canManageUsers || permissions.canVoidSales || permissions.canViewAttendance
+    permissions.canManageSettings || permissions.canManageUsers || permissions.canVoidSales || permissions.canViewAttendance || permissions.canManageAttendance
   ));
   const visibleNavItems = activeUser ? NAV_ITEMS.filter((item) => {
     if (item.id === 'admin') return canOpenAdmin;
@@ -566,6 +566,8 @@ export default function App() {
                 onAddEmployee={store.addEmployee}
                 onUpdateEmployee={store.updateEmployee}
                 onDeleteEmployee={store.deleteEmployee}
+                onManualClockIn={store.manualClockIn}
+                onManualClockOut={store.manualClockOut}
                 onPrintSale={handlePrintSale}
                 onPrintClosure={handlePrintClosure}
                 onPrintPeriodReport={handlePrintPeriodReport}

@@ -48,14 +48,17 @@ import { EditSaleModal } from './EditSaleModal';
 import { ReceiptAndBrandingPanel } from './ReceiptAndBrandingPanel';
 import { PeriodReportPrintData } from './ReceiptPrintView';
 import { SalesTrendCharts } from './SalesTrendCharts';
+import { ManualAttendanceControls } from './ManualAttendanceControls';
 
 interface Props {
   state: PosState;
   currentUser: PosUser;
   permissions: UserPermissions;
-  onAddEmployee: (input: { displayName: string; username: string; password: string; permissions: UserPermissions }) => boolean;
+  onAddEmployee: (input: { displayName: string; loginEnabled: boolean; username: string; password: string; permissions: UserPermissions }) => boolean;
   onUpdateEmployee: (id: string, updates: Partial<Pick<PosUser, 'displayName' | 'username' | 'password' | 'active' | 'permissions'>>) => boolean;
   onDeleteEmployee: (id: string) => boolean;
+  onManualClockIn: (employeeId: string) => boolean;
+  onManualClockOut: (attendanceId: string) => boolean;
   isAdminUnlocked: boolean;
   onVerifyAdmin: (username: string, password: string) => boolean;
   onLockAdmin: () => void;
@@ -104,6 +107,14 @@ type AdminTab =
 type ReportPeriod = 'daily' | 'weekly' | 'semimonthly' | 'monthly' | 'all';
 type SemiMonthMode = 'last15' | 'firstHalf' | 'secondHalf';
 
+const blankEmployeePermissions = (): UserPermissions => ({
+  canSell: false, canInventory: false, canExpenses: false, canCredit: false,
+  canCloseShift: false, canViewReports: false, canViewCosts: false,
+  canManagePrices: false, canManageSettings: false, canManageUsers: false,
+  canVoidSales: false, canApplyDiscount: false, canViewAttendance: false,
+  canManageAttendance: false,
+});
+
 function toLocalDateStr(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -124,6 +135,8 @@ export const AdminView: React.FC<Props> = ({
   onAddEmployee,
   onUpdateEmployee,
   onDeleteEmployee,
+  onManualClockIn,
+  onManualClockOut,
   isAdminUnlocked,
   onVerifyAdmin,
   onLockAdmin,
@@ -161,9 +174,11 @@ export const AdminView: React.FC<Props> = ({
     const today = new Date(now);
     const weekStart = new Date(today.getFullYear(), today.getMonth(), today.getDate() - ((today.getDay() + 1) % 7), 0, 0, 0, 0).getTime();
     const monthStart = new Date(today.getFullYear(), today.getMonth(), 1, 0, 0, 0, 0).getTime();
+    const staffNames = new Map(state.users.filter((user) => !user.isOwner).map((user) => [user.id, user.displayName]));
+    employeeAttendance.forEach((record) => { if (!staffNames.has(record.userId)) staffNames.set(record.userId, record.userName); });
     const summarize = (startMs: number) => {
       const byUser = new Map<string, { attendanceDays: Set<string>; workedMinutes: number; active: boolean }>();
-      state.users.filter((user) => !user.isOwner).forEach((user) => byUser.set(user.id, { attendanceDays: new Set(), workedMinutes: 0, active: false }));
+      staffNames.forEach((_name, id) => byUser.set(id, { attendanceDays: new Set(), workedMinutes: 0, active: false }));
       employeeAttendance.forEach((record) => {
         const login = new Date(record.loggedInAt).getTime();
         const end = record.loggedOutAt ? new Date(record.loggedOutAt).getTime() : now;
@@ -171,8 +186,8 @@ export const AdminView: React.FC<Props> = ({
         const clippedStart = Math.max(login, startMs);
         const clippedEnd = Math.min(end, rangeEnd);
         if (!Number.isFinite(login) || clippedEnd <= clippedStart) return;
-        const summary = byUser.get(record.userId);
-        if (!summary) return;
+        const summary = byUser.get(record.userId) ?? { attendanceDays: new Set<string>(), workedMinutes: 0, active: false };
+        byUser.set(record.userId, summary);
         summary.workedMinutes += Math.floor((clippedEnd - clippedStart) / 60_000);
         summary.active ||= !record.loggedOutAt;
         let day = new Date(clippedStart);
@@ -184,12 +199,12 @@ export const AdminView: React.FC<Props> = ({
           day.setDate(day.getDate() + 1);
         }
       });
-      return state.users.filter((user) => !user.isOwner).map((user) => ({
-        id: user.id,
-        name: user.displayName,
-        attendanceDays: byUser.get(user.id)?.attendanceDays.size ?? 0,
-        workedMinutes: byUser.get(user.id)?.workedMinutes ?? 0,
-        active: byUser.get(user.id)?.active ?? false,
+      return [...byUser.entries()].map(([id, summary]) => ({
+        id,
+        name: staffNames.get(id) ?? employeeAttendance.find((record) => record.userId === id)?.userName ?? 'موظف سابق',
+        attendanceDays: summary.attendanceDays.size,
+        workedMinutes: summary.workedMinutes,
+        active: summary.active,
       }));
     };
     return {
@@ -199,21 +214,22 @@ export const AdminView: React.FC<Props> = ({
   }, [attendanceClockNow, employeeAttendance, state.users]);
   const formatAttendanceMinutes = (minutes: number) => `${Math.floor(minutes / 60)} س ${minutes % 60} د`;
 
-  const [adminTab, setAdminTab] = useState<AdminTab>(permissions.canViewReports ? 'reports' : permissions.canManageUsers ? 'users' : permissions.canInventory ? 'coffee_stock' : permissions.canManagePrices ? 'catalog' : permissions.canViewAttendance ? 'attendance' : permissions.canVoidSales ? 'history' : 'settings');
+  const [adminTab, setAdminTab] = useState<AdminTab>(permissions.canViewReports ? 'reports' : permissions.canManageUsers ? 'users' : permissions.canInventory ? 'coffee_stock' : permissions.canManagePrices ? 'catalog' : (permissions.canViewAttendance || permissions.canManageAttendance) ? 'attendance' : permissions.canVoidSales ? 'history' : 'settings');
   const [employeeSelectedId, setEmployeeSelectedId] = useState('all');
   const [employeeReportFrom, setEmployeeReportFrom] = useState(() => `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-01`);
   const [employeeReportTo, setEmployeeReportTo] = useState(() => toLocalDateStr(new Date()));
   const [employeeName, setEmployeeName] = useState('');
+  const [employeeLoginEnabled, setEmployeeLoginEnabled] = useState(true);
   const [employeeUsername, setEmployeeUsername] = useState('');
   const [employeePassword, setEmployeePassword] = useState('');
-  const [employeePermissions, setEmployeePermissions] = useState<UserPermissions>({ canSell: false, canInventory: false, canExpenses: false, canCredit: false, canCloseShift: false, canViewReports: false, canViewCosts: false, canManagePrices: false, canManageSettings: false, canManageUsers: false, canVoidSales: false, canApplyDiscount: false, canViewAttendance: false });
+  const [employeePermissions, setEmployeePermissions] = useState<UserPermissions>(blankEmployeePermissions);
   const permissionFields: { key: keyof UserPermissions; label: string }[] = [
     { key: 'canSell', label: 'البيع والكاشير' }, { key: 'canInventory', label: 'المخزون' },
     { key: 'canExpenses', label: 'المصروفات' }, { key: 'canCredit', label: 'دفتر الآجل' },
     { key: 'canCloseShift', label: 'تقفيل الوردية' }, { key: 'canViewReports', label: 'التقارير' },
     { key: 'canViewCosts', label: 'عرض التكلفة والربح' }, { key: 'canManagePrices', label: 'إدارة الأسعار' },
     { key: 'canManageSettings', label: 'الإعدادات والنسخ الاحتياطي' }, { key: 'canManageUsers', label: 'إدارة الموظفين' },
-    { key: 'canVoidSales', label: 'إلغاء الفواتير' }, { key: 'canApplyDiscount', label: 'خصم حتى الحد المحدد' }, { key: 'canViewAttendance', label: 'سجل الحضور والورديات' },
+    { key: 'canVoidSales', label: 'إلغاء الفواتير' }, { key: 'canApplyDiscount', label: 'خصم حتى الحد المحدد' }, { key: 'canViewAttendance', label: 'عرض سجل الحضور' }, { key: 'canManageAttendance', label: 'تسجيل حضور وانصراف الموظفين' },
   ];
 
   const [period, setPeriod] = useState<ReportPeriod>('daily');
@@ -293,6 +309,22 @@ export const AdminView: React.FC<Props> = ({
   const flash = (text: string, isError = false) => {
     setStatusMessage({ text, isError });
     setTimeout(() => setStatusMessage(null), 3500);
+  };
+
+  const editEmployee = (employee: PosUser) => {
+    const name = window.prompt('اسم الموظف', employee.displayName);
+    if (name === null) return;
+    if (employee.loginEnabled === false) {
+      const ok = onUpdateEmployee(employee.id, { displayName: name });
+      flash(ok ? 'تم تحديث اسم الموظف' : 'تعذر تحديث الاسم', !ok);
+      return;
+    }
+    const username = window.prompt('اسم المستخدم', employee.username);
+    if (username === null) return;
+    const password = window.prompt('كلمة مرور جديدة (اتركها فارغة للإبقاء على الحالية)', '');
+    if (password === null) return;
+    const ok = onUpdateEmployee(employee.id, { displayName: name, username, ...(password ? { password } : {}) });
+    flash(ok ? 'تم تحديث بيانات الموظف' : 'تعذر التحديث؛ تحقق من اسم المستخدم وكلمة المرور', !ok);
   };
 
   const exportAttendance = (format: 'csv' | 'xlsx') => {
@@ -412,6 +444,11 @@ export const AdminView: React.FC<Props> = ({
       const drawerCloseouts = (state.cashDrawerCloseouts || []).filter((record) => inRange(record.closedAt) && (record.closedById ? record.closedById === user.id : record.closedByName === user.displayName));
       const drawerShortage = drawerCloseouts.filter((record) => record.difference < 0).reduce((sum, record) => sum + Math.abs(record.difference), 0);
       const drawerSurplus = drawerCloseouts.filter((record) => record.difference > 0).reduce((sum, record) => sum + record.difference, 0);
+      const workedMinutes = state.attendance.filter((record) => record.userId === user.id).reduce((sum, record) => {
+        const start = Math.max(new Date(record.loggedInAt).getTime(), startMs);
+        const end = Math.min(record.loggedOutAt ? new Date(record.loggedOutAt).getTime() : attendanceClockNow, endMs, attendanceClockNow);
+        return Number.isFinite(start) && Number.isFinite(end) && end > start ? sum + Math.floor((end - start) / 60_000) : sum;
+      }, 0);
       const shifts = new Set<string>();
       [...sales, ...expenses, ...transactions, ...closures, ...drawerCloseouts].forEach((record) => shifts.add(record.shiftId));
       const totalSales = completedSales.reduce((sum, sale) => sum + sale.total, 0);
@@ -420,7 +457,7 @@ export const AdminView: React.FC<Props> = ({
       const items = new Map<string, { quantity: number; isWeight: boolean }>();
       completedSales.forEach((sale) => sale.items.forEach((item) => { const prior = items.get(item.name) || { quantity: 0, isWeight: item.mode === 'weight' }; items.set(item.name, { quantity: prior.quantity + (item.mode === 'weight' ? (item.weightGrams || 0) * item.qty : item.qty), isWeight: prior.isWeight }); }));
       const bestSeller = [...items.entries()].sort((a, b) => b[1].quantity - a[1].quantity)[0];
-      return { user, sales, completedSales, expenses, transactions, closures, drawerCloseouts, drawerShortage, drawerSurplus, shifts: [...shifts], paymentTotals, totalSales, totalCost, totalExpenses, averageTicket: completedSales.length ? totalSales / completedSales.length : 0, voidCount: sales.filter((sale) => sale.voided).length, bestSeller: bestSeller ? `${bestSeller[0]} (${bestSeller[1].quantity}${bestSeller[1].isWeight ? ' جم' : ' قطعة'})` : '—' };
+      return { user, sales, completedSales, expenses, transactions, closures, drawerCloseouts, drawerShortage, drawerSurplus, workedMinutes, shifts: [...shifts], paymentTotals, totalSales, totalCost, totalExpenses, averageTicket: completedSales.length ? totalSales / completedSales.length : 0, voidCount: sales.filter((sale) => sale.voided).length, bestSeller: bestSeller ? `${bestSeller[0]} (${bestSeller[1].quantity}${bestSeller[1].isWeight ? ' جم' : ' قطعة'})` : '—' };
     });
     const isAssigned = (record: { createdById?: string; createdBy?: string }) => state.users.some((user) => attributedTo(record, user));
     const unassignedSales = state.sales.filter((sale) => inRange(sale.timestamp) && !isAssigned(sale));
@@ -439,10 +476,15 @@ export const AdminView: React.FC<Props> = ({
         state.closures.filter((closure) => inRange(closure.closedAt) && attributedTo(closure, selected)).forEach((closure) => { getShift(closure.shiftId, closure.closedAt).closures++; });
         state.creditTransactions.filter((tx) => inRange(tx.timestamp) && attributedTo(tx, selected)).forEach((tx) => { getShift(tx.shiftId, tx.timestamp); });
         (state.cashDrawerCloseouts || []).filter((record) => inRange(record.closedAt) && (record.closedById ? record.closedById === selected.id : record.closedByName === selected.displayName)).forEach((record) => { getShift(record.shiftId, record.closedAt); });
+        state.attendance.filter((record) => record.userId === selected.id).forEach((record) => {
+          const start = Math.max(new Date(record.loggedInAt).getTime(), startMs);
+          const end = Math.min(record.loggedOutAt ? new Date(record.loggedOutAt).getTime() : attendanceClockNow, endMs, attendanceClockNow);
+          if (Number.isFinite(start) && Number.isFinite(end) && end > start) getShift(record.shiftId, record.loggedOutAt || record.loggedInAt);
+        });
       }
     }
     return { rows, unassignedSales, shiftRows: [...shiftMap.values()].sort((a, b) => b.lastActivity.localeCompare(a.lastActivity)), startMs, endMs };
-  }, [state.users, state.sales, state.expenses, state.creditTransactions, state.closures, state.cashDrawerCloseouts, employeeReportFrom, employeeReportTo, employeeSelectedId]);
+  }, [state.users, state.sales, state.expenses, state.creditTransactions, state.closures, state.cashDrawerCloseouts, state.attendance, employeeReportFrom, employeeReportTo, employeeSelectedId, attendanceClockNow]);
 
   const analytics = useMemo(() => {
     const inRange = (iso: string) => {
@@ -882,7 +924,7 @@ export const AdminView: React.FC<Props> = ({
           ).filter((t) => {
             if (t.id === 'reports' || t.id === 'employee_reports') return permissions.canViewReports;
             if (t.id === 'history') return permissions.canViewReports || permissions.canVoidSales;
-            if (t.id === 'attendance') return permissions.canViewAttendance;
+            if (t.id === 'attendance') return permissions.canViewAttendance || permissions.canManageAttendance;
             if (t.id === 'coffee_stock') return (permissions.canInventory || permissions.canManagePrices) && permissions.canViewCosts;
             if (t.id === 'catalog') return permissions.canManagePrices && permissions.canViewCosts;
             if (t.id === 'receipt_branding' || t.id === 'settings') return permissions.canManageSettings;
@@ -940,20 +982,27 @@ export const AdminView: React.FC<Props> = ({
         <div className="space-y-4">
           <section className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 p-5 space-y-4">
             <h2 className="font-bold text-stone-900 dark:text-stone-100">إضافة موظف جديد</h2>
-            <div className="grid sm:grid-cols-3 gap-3">
-              <input value={employeeName} onChange={(e) => setEmployeeName(e.target.value)} placeholder="اسم الموظف" className="rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-950 p-2.5 text-sm" />
+            <label className="block text-xs font-semibold text-stone-600 dark:text-stone-300">نوع الحساب
+              <select value={employeeLoginEnabled ? 'login' : 'manual'} onChange={(e) => setEmployeeLoginEnabled(e.target.value === 'login')} className="mt-1 block w-full rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-950 p-2.5 text-sm">
+                <option value="login">حساب دخول — كاشير أو مدير وردية</option>
+                <option value="manual">تسجيل حضور يدوي — بلا حساب دخول</option>
+              </select>
+            </label>
+            <input value={employeeName} onChange={(e) => setEmployeeName(e.target.value)} placeholder="اسم الموظف" className="w-full rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-950 p-2.5 text-sm" />
+            {employeeLoginEnabled ? <div className="grid sm:grid-cols-2 gap-3">
               <input value={employeeUsername} onChange={(e) => setEmployeeUsername(e.target.value)} placeholder="اسم المستخدم (3 أحرف على الأقل)" className="rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-950 p-2.5 text-sm" />
               <input type="password" value={employeePassword} onChange={(e) => setEmployeePassword(e.target.value)} placeholder="كلمة المرور (4 أحرف على الأقل)" className="rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-950 p-2.5 text-sm" />
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+            </div> : <p className="rounded-lg bg-emerald-50 dark:bg-emerald-950/30 p-3 text-xs text-emerald-900 dark:text-emerald-200">لن يُطلب من هذا الموظف بريد أو اسم مستخدم أو كلمة مرور. يسجل المالك أو الموظف المخوّل حضوره وانصرافه يدويًا.</p>}
+            {employeeLoginEnabled && <p className="text-xs text-stone-500">حساب الدخول مخصص للكاشير أو مدير الوردية؛ اختر صلاحية «البيع والكاشير» أو «تقفيل الوردية» على الأقل.</p>}
+            {employeeLoginEnabled && <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
               {permissionFields.map((field) => <label key={field.key} className="flex items-center gap-2 rounded-lg bg-stone-50 dark:bg-stone-800 p-2 text-xs text-stone-700 dark:text-stone-200"><input type="checkbox" checked={employeePermissions[field.key]} onChange={(e) => setEmployeePermissions((p) => ({ ...p, [field.key]: e.target.checked }))} />{field.label}</label>)}
-            </div>
-            <button type="button" onClick={() => { const ok = onAddEmployee({ displayName: employeeName, username: employeeUsername, password: employeePassword, permissions: employeePermissions }); if (!ok) { flash('راجع البيانات: الاسم مطلوب، اسم المستخدم 3 أحرف على الأقل وفريد، وكلمة المرور 4 أحرف على الأقل', true); return; } setEmployeeName(''); setEmployeeUsername(''); setEmployeePassword(''); setEmployeePermissions({ canSell: false, canInventory: false, canExpenses: false, canCredit: false, canCloseShift: false, canViewReports: false, canViewCosts: false, canManagePrices: false, canManageSettings: false, canManageUsers: false, canVoidSales: false, canApplyDiscount: false, canViewAttendance: false }); flash('تمت إضافة الموظف'); }} className="rounded-lg bg-stone-900 dark:bg-amber-600 px-4 py-2.5 text-sm font-bold text-white dark:text-stone-950">إضافة الموظف</button>
+            </div>}
+            <button type="button" onClick={() => { const loginEnabled = employeeLoginEnabled; const ok = onAddEmployee({ displayName: employeeName, loginEnabled, username: loginEnabled ? employeeUsername : '', password: loginEnabled ? employeePassword : '', permissions: employeePermissions }); if (!ok) { flash(loginEnabled ? 'راجع البيانات: يلزم اختيار الكاشير أو مدير الوردية، واسم مستخدم فريد (3 أحرف على الأقل) وكلمة مرور (4 أحرف على الأقل)' : 'اكتب اسم الموظف أولًا', true); return; } setEmployeeName(''); setEmployeeUsername(''); setEmployeePassword(''); setEmployeeLoginEnabled(true); setEmployeePermissions(blankEmployeePermissions); flash(loginEnabled ? 'تمت إضافة حساب الموظف' : 'تمت إضافة الموظف للتسجيل اليدوي'); }} className="rounded-lg bg-stone-900 dark:bg-amber-600 px-4 py-2.5 text-sm font-bold text-white dark:text-stone-950">إضافة الموظف</button>
           </section>
           <section className="space-y-3">
             {state.users.map((user) => <article key={user.id} className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2"><div><strong className="text-stone-900 dark:text-stone-100">{user.displayName}{user.isOwner ? ' (المالك)' : ''}</strong><div className="text-xs text-stone-500">اسم الدخول: {user.username} · {user.active ? 'نشط' : 'موقوف'}</div></div>{!user.isOwner && <div className="flex gap-2"><button type="button" onClick={() => { const name = window.prompt('اسم الموظف', user.displayName); if (name === null) return; const username = window.prompt('اسم المستخدم', user.username); if (username === null) return; const password = window.prompt('كلمة مرور جديدة (اتركها فارغة للإبقاء على الحالية)', ''); if (password === null) return; const ok = onUpdateEmployee(user.id, { displayName: name, username, ...(password ? { password } : {}) }); flash(ok ? 'تم تحديث بيانات الموظف' : 'تعذر التحديث؛ تحقق من اسم المستخدم وكلمة المرور', !ok); }} className="rounded-lg border border-stone-300 dark:border-stone-700 px-3 py-1.5 text-xs">تعديل</button><button type="button" onClick={() => { onUpdateEmployee(user.id, { active: !user.active }); flash(user.active ? 'تم إيقاف الحساب' : 'تم تفعيل الحساب'); }} className="rounded-lg border border-stone-300 dark:border-stone-700 px-3 py-1.5 text-xs">{user.active ? 'إيقاف' : 'تفعيل'}</button><button type="button" onClick={() => { if (window.confirm(`حذف حساب ${user.displayName}؟`)) { onDeleteEmployee(user.id); flash('تم حذف الحساب'); } }} className="rounded-lg border border-red-300 px-3 py-1.5 text-xs text-red-700">حذف</button></div>}</div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">{permissionFields.map((field) => <label key={field.key} className="flex items-center gap-2 rounded-lg bg-stone-50 dark:bg-stone-800 p-2 text-xs text-stone-700 dark:text-stone-200"><input type="checkbox" checked={user.permissions[field.key]} disabled={user.isOwner} onChange={(e) => { const ok = onUpdateEmployee(user.id, { permissions: { ...user.permissions, [field.key]: e.target.checked } }); if (!ok) flash('تعذر تحديث الصلاحيات', true); }} />{field.label}</label>)}</div>
+              <div className="flex flex-wrap items-center justify-between gap-2"><div><strong className="text-stone-900 dark:text-stone-100">{user.displayName}{user.isOwner ? ' (المالك)' : ''}</strong><div className="text-xs text-stone-500">{user.loginEnabled === false ? 'تسجيل يدوي — بلا حساب دخول' : `اسم الدخول: ${user.username}`} · {user.active ? 'نشط' : 'موقوف'}</div></div>{!user.isOwner && <div className="flex gap-2"><button type="button" onClick={() => editEmployee(user)} className="rounded-lg border border-stone-300 dark:border-stone-700 px-3 py-1.5 text-xs">تعديل</button><button type="button" onClick={() => { onUpdateEmployee(user.id, { active: !user.active }); flash(user.active ? 'تم إيقاف الحساب' : 'تم تفعيل الحساب'); }} className="rounded-lg border border-stone-300 dark:border-stone-700 px-3 py-1.5 text-xs">{user.active ? 'إيقاف' : 'تفعيل'}</button><button type="button" onClick={() => { if (window.confirm(`حذف حساب ${user.displayName}؟`)) { const ok = onDeleteEmployee(user.id); flash(ok ? 'تم حذف الحساب' : 'لا يمكن حذف موظف لديه سجل حضور مفتوح', !ok); } }} className="rounded-lg border border-red-300 px-3 py-1.5 text-xs text-red-700">حذف</button></div>}</div>
+              {user.loginEnabled !== false ? <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">{permissionFields.map((field) => <label key={field.key} className="flex items-center gap-2 rounded-lg bg-stone-50 dark:bg-stone-800 p-2 text-xs text-stone-700 dark:text-stone-200"><input type="checkbox" checked={user.permissions[field.key]} disabled={user.isOwner} onChange={(e) => { const ok = onUpdateEmployee(user.id, { permissions: { ...user.permissions, [field.key]: e.target.checked } }); if (!ok) flash('تعذر تحديث الصلاحيات', true); }} />{field.label}</label>)}</div> : <p className="text-xs text-stone-500">حساب يدوي للحضور والانصراف فقط؛ لا توجد بيانات دخول أو صلاحيات تشغيلية.</p>}
             </article>)}
           </section>
         </div>
@@ -961,6 +1010,13 @@ export const AdminView: React.FC<Props> = ({
 
       {adminTab === 'employee_reports' && permissions.canViewReports && (
         <div className="space-y-4">
+          <section className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-white dark:bg-stone-900 p-4">
+            <h2 className="font-bold">ساعات حضور الموظفين ضمن فترة التقرير</h2>
+            <p className="mt-1 text-xs text-stone-500">من {employeeReportFrom} إلى {employeeReportTo}، محسوبة من سجلات الدخول والانصراف اليدوي أو الوظيفي.</p>
+            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {employeeReport.rows.filter((row) => row.user.active || row.workedMinutes > 0).map((row) => <div key={row.user.id} className="flex items-center justify-between gap-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 px-3 py-2 text-sm"><span className="font-semibold">{row.user.displayName}</span><strong className="font-num">{formatAttendanceMinutes(row.workedMinutes)}</strong></div>)}
+            </div>
+          </section>
           <section className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 p-4 space-y-4">
             <div><h2 className="font-bold text-stone-900 dark:text-stone-100">مبيعات وأداء كل موظف</h2><p className="mt-1 text-xs text-stone-500 dark:text-stone-400">يعتمد التقرير على الفواتير والمصروفات والتحصيلات والتقفيلات المنسوبة للموظف. عدد الورديات يعني الورديات التي ظهر فيها نشاط مسجل للموظف، وليس سجل حضور مستقلًا.</p></div>
             <div className="grid sm:grid-cols-3 gap-3">
@@ -2236,10 +2292,11 @@ export const AdminView: React.FC<Props> = ({
         />
       )}
 
-      {adminTab === 'attendance' && permissions.canViewAttendance && <section className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 p-4 space-y-3">
+      {adminTab === 'attendance' && (permissions.canViewAttendance || permissions.canManageAttendance) && <section className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="font-bold">سجل الحضور والورديات</h2><div className="flex flex-wrap gap-2"><button type="button" onClick={() => exportAttendance('csv')} className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 dark:border-stone-700 px-3 py-2 text-xs font-semibold hover:bg-stone-50 dark:hover:bg-stone-800 cursor-pointer"><Download className="h-3.5 w-3.5" />تصدير CSV</button><button type="button" onClick={() => exportAttendance('xlsx')} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800 cursor-pointer"><Download className="h-3.5 w-3.5" />تصدير Excel</button></div></div>
+        {(currentUser.isOwner || permissions.canManageAttendance) && <ManualAttendanceControls staff={state.users} records={employeeAttendance} onClockIn={onManualClockIn} onClockOut={onManualClockOut} />}
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">{([{ title: 'تقرير الأسبوع الحالي (السبت – الجمعة)', report: attendanceReports.week }, { title: 'تقرير الشهر الحالي', report: attendanceReports.month }] as const).map(({ title, report }) => <div key={title} className="rounded-xl border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-stone-950/40 p-3"><h3 className="font-bold">{title}</h3><p className="mt-1 text-xs text-stone-500 dark:text-stone-400">{toLocalDateStr(new Date(report.start))} – {toLocalDateStr(new Date(report.end))}</p><div className="mt-2 overflow-x-auto"><table className="w-full min-w-[420px] text-sm"><thead><tr className="border-b border-stone-200 dark:border-stone-700 text-xs text-stone-500"><th className="p-2 text-right">الموظف</th><th className="p-2 text-center">أيام الحضور</th><th className="p-2 text-center">إجمالي ساعات العمل</th><th className="p-2 text-center">الحالة</th></tr></thead><tbody>{report.employees.map((employee) => <tr key={employee.id} className="border-b border-stone-100 dark:border-stone-800"><td className="p-2 font-semibold">{employee.name}</td><td className="p-2 text-center">{employee.attendanceDays}</td><td className="p-2 text-center font-num">{formatAttendanceMinutes(employee.workedMinutes)}</td><td className="p-2 text-center">{employee.active ? <span className="font-bold text-emerald-700 dark:text-emerald-300">نشط الآن</span> : '—'}</td></tr>)}</tbody></table>{report.employees.length === 0 && <p className="p-3 text-center text-sm text-stone-500">لا يوجد موظفون.</p>}</div></div>)}</div>
-        <div className="overflow-x-auto"><table className="w-full min-w-[700px] text-sm"><thead><tr className="text-xs text-stone-500 border-b"><th className="p-2 text-right">الموظف</th><th>تسجيل الدخول</th><th>تسجيل الخروج</th><th>المدة</th><th>الوردية</th><th>بدأها</th><th>أغلقها</th></tr></thead><tbody>{employeeAttendance.slice().sort((a,b)=>b.loggedInAt.localeCompare(a.loggedInAt)).map((r)=><tr key={r.id} className="border-b border-stone-100 dark:border-stone-800"><td className="p-2 font-semibold">{r.userName}</td><td className="text-center text-xs">{formatDateTime(r.loggedInAt)}</td><td className="text-center text-xs">{r.loggedOutAt ? formatDateTime(r.loggedOutAt) : <span className="font-bold text-emerald-700 dark:text-emerald-300">حاضر الآن</span>}</td><td className="text-center">{attendanceDuration(r.loggedInAt, r.loggedOutAt ? new Date(r.loggedOutAt).getTime() : attendanceClockNow)}</td><td className="text-center text-xs">{r.shiftId.slice(-8)}</td><td className="text-center">{r.startedByName}</td><td className="text-center">{r.closedByName||'—'}</td></tr>)}</tbody></table></div>
+        <div className="overflow-x-auto"><table className="w-full min-w-[700px] text-sm"><thead><tr className="text-xs text-stone-500 border-b"><th className="p-2 text-right">الموظف</th><th>تسجيل الدخول</th><th>تسجيل الخروج</th><th>المدة</th><th>الوردية</th><th>سجل الحضور بواسطة</th><th>سجل الانصراف بواسطة</th></tr></thead><tbody>{employeeAttendance.slice().sort((a,b)=>b.loggedInAt.localeCompare(a.loggedInAt)).map((r)=><tr key={r.id} className="border-b border-stone-100 dark:border-stone-800"><td className="p-2 font-semibold">{r.userName}</td><td className="text-center text-xs">{formatDateTime(r.loggedInAt)}</td><td className="text-center text-xs">{r.loggedOutAt ? formatDateTime(r.loggedOutAt) : <span className="font-bold text-emerald-700 dark:text-emerald-300">حاضر الآن</span>}</td><td className="text-center">{attendanceDuration(r.loggedInAt, r.loggedOutAt ? new Date(r.loggedOutAt).getTime() : attendanceClockNow)}</td><td className="text-center text-xs">{r.shiftId.slice(-8)}</td><td className="text-center">{r.startedByName}</td><td className="text-center">{r.closedByName||'—'}</td></tr>)}</tbody></table></div>
         <h3 className="pt-3 font-bold">فتح وإغلاق الوردية</h3><div className="space-y-2">{state.closures.slice().sort((a,b)=>b.openedAt.localeCompare(a.openedAt)).map(c=><div key={c.id} className="rounded-lg bg-stone-50 dark:bg-stone-950 p-3 text-xs">{c.shiftId.slice(-8)} · فتح: {formatDateTime(c.openedAt)} بواسطة {c.openedByName||'—'} · إغلاق: {formatDateTime(c.closedAt)} بواسطة {c.closedByName||c.createdBy||'—'}</div>)}</div>
       </section>}
 
@@ -2329,6 +2386,7 @@ export const AdminView: React.FC<Props> = ({
                               )
                               .join('، ')}
                             {sale.customerName ? ` — ${sale.customerName}` : ''}
+                            {!!sale.tableBillEditHistory?.length && <details className="mt-1 not-italic"><summary className="cursor-pointer text-[10px] font-semibold text-amber-800 dark:text-amber-300">سجل تعديلات فاتورة الترابيزة ({sale.tableBillEditHistory.length})</summary><ol className="mt-1 space-y-0.5 whitespace-normal text-[10px] text-stone-500">{sale.tableBillEditHistory.map((edit) => <li key={edit.id}>{formatDateTime(edit.editedAt)} — <b>{edit.actorName}</b>: {edit.details}</li>)}</ol></details>}
                           </td>
                           <td className="py-2.5 px-4 text-xs font-semibold text-stone-800 dark:text-stone-200">
                             {sale.paymentBreakdown ? (['cash', 'vodafone', 'instapay'] as const).filter((method) => getSaleTenderAmounts(sale)[method] > 0).map((method) => `${paymentMethodLabel(method)} ${formatCurrency(getSaleTenderAmounts(sale)[method])}`).join(' · ') : paymentMethodLabel(sale.paymentMethod)}
