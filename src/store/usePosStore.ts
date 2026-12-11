@@ -18,11 +18,11 @@ import {
   UserPermissions,
   Product,
   SaleRecord,
-  ServiceMode,
   ShopSettings,
 } from '../types';
 import { generateId } from '../utils/format';
 import { getSaleTenderAmounts } from '../utils/salePayments';
+import { inferServiceModeFromName } from '../utils/serviceModes';
 
 const STORAGE_KEY = 'bunn_cafe_pos_state_v1';
 const EMPLOYEE_PERMISSION_DEFAULTS = {
@@ -40,26 +40,13 @@ function mergeSavedTables(savedTables: CafeTable[] | undefined, defaults: CafeTa
   });
 }
 
-function inferLegacyServiceMode(name: string): ServiceMode {
-  const normalized = name
-    .toLocaleLowerCase('ar')
-    .normalize('NFKC')
-    .replace(/[أإآ]/g, 'ا')
-    .replace(/ى/g, 'ي')
-    .replace(/ة/g, 'ه')
-    .replace(/\s+/g, ' ');
-  if (/take[\s_-]*away|تيك\s*ا?\s*واي|تيك\s*ا?\s*وي/.test(normalized)) return 'takeaway';
-  if (normalized.includes('صاله') || normalized.includes('lounge')) return 'lounge';
-  return 'outdoor';
-}
-
 function migrateLegacyDrinkServiceModes(products: Product[], categories: Category[]): Product[] {
   const drinkCategoryIds = new Set(categories.filter((category) => category.mode === 'drink').map((category) => category.id));
   return products.map((product) => {
     if (!drinkCategoryIds.has(product.categoryId) || (Array.isArray(product.serviceModes) && product.serviceModes.length > 0)) {
       return product;
     }
-    return { ...product, serviceModes: [inferLegacyServiceMode(product.name)] };
+    return { ...product, serviceModes: [inferServiceModeFromName(product.name)] };
   });
 }
 

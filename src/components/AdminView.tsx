@@ -31,6 +31,7 @@ import {
   ShopSettings,
   DesktopBackupFile,
   PosUser,
+  ServiceMode,
   UserPermissions,
 } from '../types';
 import {
@@ -42,6 +43,7 @@ import {
 } from '../utils/format';
 import { downloadAttendanceCsv, downloadAttendanceXlsx } from '../utils/attendanceExport';
 import { getSaleTenderAmounts } from '../utils/salePayments';
+import { inferServiceModeFromName, isServiceMode } from '../utils/serviceModes';
 import { AppUpdateSection } from './AppUpdateSection';
 import { CategoryEditorModal } from './CategoryEditorModal';
 import { EditSaleModal } from './EditSaleModal';
@@ -106,6 +108,12 @@ type AdminTab =
   | 'users';
 type ReportPeriod = 'daily' | 'weekly' | 'semimonthly' | 'monthly' | 'all';
 type SemiMonthMode = 'last15' | 'firstHalf' | 'secondHalf';
+
+const serviceAreaOptions: { mode: ServiceMode; label: string }[] = [
+  { mode: 'lounge', label: 'صالة' },
+  { mode: 'takeaway', label: 'Take Away' },
+  { mode: 'outdoor', label: 'خارجي' },
+];
 
 const blankEmployeePermissions = (): UserPermissions => ({
   canSell: false, canInventory: false, canExpenses: false, canCredit: false,
@@ -500,6 +508,52 @@ export const AdminView: React.FC<Props> = ({
     );
     const periodClosures = state.closures.filter((c) => inRange(c.closedAt));
 
+    const serviceAreaStats = new Map<ServiceMode, { revenue: number; receiptIds: Set<string> }>(
+      serviceAreaOptions.map(({ mode }) => [mode, { revenue: 0, receiptIds: new Set<string>() }])
+    );
+    let unassignedServiceRevenue = 0;
+    let unassignedServiceReceipts = 0;
+    for (const sale of periodSales) {
+      if (isServiceMode(sale.serviceMode)) {
+        const stats = serviceAreaStats.get(sale.serviceMode)!;
+        stats.revenue += sale.total;
+        stats.receiptIds.add(sale.id);
+        continue;
+      }
+
+      const lineSubtotal = sale.items.reduce((sum, item) => sum + Math.max(0, item.lineTotal), 0);
+      const netRevenueFactor = lineSubtotal > 0 ? sale.total / lineSubtotal : 0;
+      let assignedRevenue = 0;
+      for (const item of sale.items) {
+        const itemServiceMode = isServiceMode(item.serviceMode)
+          ? item.serviceMode
+          : item.mode === 'drink'
+            ? inferServiceModeFromName(item.name)
+            : undefined;
+        if (!itemServiceMode) continue;
+        const revenue = item.lineTotal * netRevenueFactor;
+        const stats = serviceAreaStats.get(itemServiceMode)!;
+        stats.revenue += revenue;
+        stats.receiptIds.add(sale.id);
+        assignedRevenue += revenue;
+      }
+      const unassignedRevenue = Math.max(0, sale.total - assignedRevenue);
+      if (unassignedRevenue > 0.005) {
+        unassignedServiceRevenue += unassignedRevenue;
+        unassignedServiceReceipts += 1;
+      }
+    }
+    const serviceAreaTotal = [...serviceAreaStats.values()].reduce((sum, row) => sum + row.revenue, 0);
+    const serviceAreaRows = serviceAreaOptions.map((area) => {
+      const stats = serviceAreaStats.get(area.mode)!;
+      return {
+        ...area,
+        revenue: stats.revenue,
+        receiptCount: stats.receiptIds.size,
+        sharePct: serviceAreaTotal > 0 ? (stats.revenue / serviceAreaTotal) * 100 : 0,
+      };
+    });
+
     let totalSales = 0;
     let totalCost = 0;
     let cashSales = 0;
@@ -655,6 +709,10 @@ export const AdminView: React.FC<Props> = ({
       grossMarginPct,
       netMarginPct,
       avgTicket,
+      serviceAreaRows,
+      serviceAreaTotal,
+      unassignedServiceRevenue,
+      unassignedServiceReceipts,
       cashSales,
       vodafoneSales,
       instapaySales,
@@ -1204,6 +1262,54 @@ export const AdminView: React.FC<Props> = ({
             periodEndMs={dateRange.endMs}
             periodLabel={dateRange.rangeLabel}
           />
+
+          <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-stone-900/80">
+              <h3 className="text-sm font-bold text-stone-900 dark:text-stone-100">إجمالي المبيعات حسب مكان التقديم</h3>
+              <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
+                يستخدم مكان التقديم المسجل بالفاتورة، ويستنتج المكان للفواتير القديمة من علامات أسماء المشروبات.
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[560px] text-sm">
+                <thead>
+                  <tr className="border-b border-stone-200 dark:border-stone-800 text-xs text-stone-500 dark:text-stone-400">
+                    <th className="text-right py-2.5 px-4 font-semibold">مكان التقديم</th>
+                    <th className="text-left py-2.5 px-4 font-semibold">صافي المبيعات</th>
+                    <th className="text-center py-2.5 px-4 font-semibold">الفواتير</th>
+                    <th className="text-left py-2.5 px-4 font-semibold">النسبة من مبيعات الأماكن</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-100 dark:divide-stone-800">
+                  {analytics.serviceAreaRows.map((row) => (
+                    <tr key={row.mode}>
+                      <td className="py-2.5 px-4 font-bold text-stone-900 dark:text-stone-100">{row.label}</td>
+                      <td className="py-2.5 px-4 text-left font-num font-bold">{formatCurrency(row.revenue)}</td>
+                      <td className="py-2.5 px-4 text-center font-num">{row.receiptCount}</td>
+                      <td className="py-2.5 px-4 text-left font-num">{row.sharePct.toFixed(1)}%</td>
+                    </tr>
+                  ))}
+                  <tr className="bg-stone-50 dark:bg-stone-950/50 font-bold">
+                    <td className="py-2.5 px-4">إجمالي مبيعات الأماكن</td>
+                    <td className="py-2.5 px-4 text-left font-num">{formatCurrency(analytics.serviceAreaTotal)}</td>
+                    <td className="py-2.5 px-4 text-center">—</td>
+                    <td className="py-2.5 px-4 text-left font-num">{analytics.serviceAreaTotal > 0 ? '100.0%' : '0.0%'}</td>
+                  </tr>
+                  {analytics.unassignedServiceRevenue > 0.005 && (
+                    <tr>
+                      <td className="py-2.5 px-4 text-stone-600 dark:text-stone-300">مبيعات بلا مكان محدد</td>
+                      <td className="py-2.5 px-4 text-left font-num">{formatCurrency(analytics.unassignedServiceRevenue)}</td>
+                      <td className="py-2.5 px-4 text-center font-num">{analytics.unassignedServiceReceipts}</td>
+                      <td className="py-2.5 px-4 text-left">—</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <p className="px-4 py-2.5 text-[11px] text-stone-500 dark:text-stone-400">
+              لا تشمل الفواتير الملغاة. قد تتوزع الفاتورة القديمة على أكثر من مكان إذا احتوت أصنافًا بعلامات مختلفة؛ وتبقى قيمة الأصناف غير المرتبطة بمكان ظاهرة في «مبيعات بلا مكان محدد».
+            </p>
+          </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             <div className="lg:col-span-6 bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-xl p-5 space-y-3">
