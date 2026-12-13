@@ -1040,22 +1040,26 @@ export const AdminView: React.FC<Props> = ({
         <div className="space-y-4">
           <section className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 p-5 space-y-4">
             <h2 className="font-bold text-stone-900 dark:text-stone-100">إضافة موظف جديد</h2>
-            <label className="block text-xs font-semibold text-stone-600 dark:text-stone-300">نوع الحساب
-              <select value={employeeLoginEnabled ? 'login' : 'manual'} onChange={(e) => setEmployeeLoginEnabled(e.target.value === 'login')} className="mt-1 block w-full rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-950 p-2.5 text-sm">
-                <option value="login">حساب دخول — كاشير أو مدير وردية</option>
-                <option value="manual">تسجيل حضور يدوي — بلا حساب دخول</option>
-              </select>
-            </label>
+            <div className="grid sm:grid-cols-2 gap-2" aria-label="نوع الموظف">
+              <button type="button" aria-pressed={!employeeLoginEnabled} onClick={() => setEmployeeLoginEnabled(false)} className={`rounded-lg border p-3 text-right transition-colors ${!employeeLoginEnabled ? 'border-emerald-600 bg-emerald-50 dark:border-emerald-500 dark:bg-emerald-950/30' : 'border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-950'}`}>
+                <span className="block text-sm font-bold">موظف حضور وانصراف فقط</span>
+                <span className="mt-1 block text-xs text-stone-500 dark:text-stone-400">بدون حساب دخول أو أي صلاحيات تشغيلية</span>
+              </button>
+              <button type="button" aria-pressed={employeeLoginEnabled} onClick={() => setEmployeeLoginEnabled(true)} className={`rounded-lg border p-3 text-right transition-colors ${employeeLoginEnabled ? 'border-amber-600 bg-amber-50 dark:border-amber-500 dark:bg-amber-950/30' : 'border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-950'}`}>
+                <span className="block text-sm font-bold">كاشير أو مدير وردية</span>
+                <span className="mt-1 block text-xs text-stone-500 dark:text-stone-400">حساب دخول وصلاحيات يحددها المالك</span>
+              </button>
+            </div>
             <input value={employeeName} onChange={(e) => setEmployeeName(e.target.value)} placeholder="اسم الموظف" className="w-full rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-950 p-2.5 text-sm" />
             {employeeLoginEnabled ? <div className="grid sm:grid-cols-2 gap-3">
               <input value={employeeUsername} onChange={(e) => setEmployeeUsername(e.target.value)} placeholder="اسم المستخدم (3 أحرف على الأقل)" className="rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-950 p-2.5 text-sm" />
               <input type="password" value={employeePassword} onChange={(e) => setEmployeePassword(e.target.value)} placeholder="كلمة المرور (4 أحرف على الأقل)" className="rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-950 p-2.5 text-sm" />
-            </div> : <p className="rounded-lg bg-emerald-50 dark:bg-emerald-950/30 p-3 text-xs text-emerald-900 dark:text-emerald-200">لن يُطلب من هذا الموظف بريد أو اسم مستخدم أو كلمة مرور. يسجل المالك أو الموظف المخوّل حضوره وانصرافه يدويًا.</p>}
+            </div> : <p className="rounded-lg bg-emerald-50 dark:bg-emerald-950/30 p-3 text-xs text-emerald-900 dark:text-emerald-200">لن يكون لهذا الموظف حساب دخول أو صلاحيات بيع أو إدارة. يسجل المالك أو الموظف المخوّل بالحضور حضوره وانصرافه يدويًا، وتُحسب ساعاته في التقرير.</p>}
             {employeeLoginEnabled && <p className="text-xs text-stone-500">حساب الدخول مخصص للكاشير أو مدير الوردية؛ اختر صلاحية «البيع والكاشير» أو «تقفيل الوردية» على الأقل.</p>}
             {employeeLoginEnabled && <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
               {permissionFields.map((field) => <label key={field.key} className="flex items-center gap-2 rounded-lg bg-stone-50 dark:bg-stone-800 p-2 text-xs text-stone-700 dark:text-stone-200"><input type="checkbox" checked={employeePermissions[field.key]} onChange={(e) => setEmployeePermissions((p) => ({ ...p, [field.key]: e.target.checked }))} />{field.label}</label>)}
             </div>}
-            <button type="button" onClick={() => { const loginEnabled = employeeLoginEnabled; const ok = onAddEmployee({ displayName: employeeName, loginEnabled, username: loginEnabled ? employeeUsername : '', password: loginEnabled ? employeePassword : '', permissions: employeePermissions }); if (!ok) { flash(loginEnabled ? 'راجع البيانات: يلزم اختيار الكاشير أو مدير الوردية، واسم مستخدم فريد (3 أحرف على الأقل) وكلمة مرور (4 أحرف على الأقل)' : 'اكتب اسم الموظف أولًا', true); return; } setEmployeeName(''); setEmployeeUsername(''); setEmployeePassword(''); setEmployeeLoginEnabled(true); setEmployeePermissions(blankEmployeePermissions); flash(loginEnabled ? 'تمت إضافة حساب الموظف' : 'تمت إضافة الموظف للتسجيل اليدوي'); }} className="rounded-lg bg-stone-900 dark:bg-amber-600 px-4 py-2.5 text-sm font-bold text-white dark:text-stone-950">إضافة الموظف</button>
+            <button type="button" onClick={() => { const loginEnabled = employeeLoginEnabled; const ok = onAddEmployee({ displayName: employeeName, loginEnabled, username: loginEnabled ? employeeUsername : '', password: loginEnabled ? employeePassword : '', permissions: employeePermissions }); if (!ok) { flash(loginEnabled ? 'راجع البيانات: يلزم اختيار الكاشير أو مدير الوردية، واسم مستخدم فريد (3 أحرف على الأقل) وكلمة مرور (4 أحرف على الأقل)' : 'اكتب اسم الموظف أولًا', true); return; } setEmployeeName(''); setEmployeeUsername(''); setEmployeePassword(''); setEmployeeLoginEnabled(true); setEmployeePermissions(blankEmployeePermissions); flash(loginEnabled ? 'تمت إضافة حساب الموظف' : 'تمت إضافة الموظف حضورًا وانصرافًا فقط دون صلاحيات'); }} className="rounded-lg bg-stone-900 dark:bg-amber-600 px-4 py-2.5 text-sm font-bold text-white dark:text-stone-950">{employeeLoginEnabled ? 'إضافة حساب موظف' : 'إضافة موظف حضور فقط'}</button>
           </section>
           <section className="space-y-3">
             {state.users.map((user) => <article key={user.id} className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 p-4 space-y-3">

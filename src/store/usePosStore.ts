@@ -40,6 +40,19 @@ function mergeSavedTables(savedTables: CafeTable[] | undefined, defaults: CafeTa
   });
 }
 
+function normalizeSavedUser(user: PosUser, ownerDefaults: PosUser): PosUser {
+  const attendanceOnly = !user.isOwner && user.loginEnabled === false;
+  return {
+    ...ownerDefaults,
+    ...user,
+    ...(attendanceOnly ? { username: '', password: '' } : {}),
+    loginEnabled: user.isOwner ? true : user.loginEnabled ?? true,
+    permissions: attendanceOnly
+      ? { ...EMPLOYEE_PERMISSION_DEFAULTS }
+      : { ...EMPLOYEE_PERMISSION_DEFAULTS, ...(user.isOwner ? ownerDefaults.permissions : {}), ...(user.permissions || {}) },
+  };
+}
+
 function migrateLegacyDrinkServiceModes(products: Product[], categories: Category[]): Product[] {
   const drinkCategoryIds = new Set(categories.filter((category) => category.mode === 'drink').map((category) => category.id));
   return products.map((product) => {
@@ -94,12 +107,7 @@ function loadInitialState(): PosState {
       cashDrawerCloseouts: Array.isArray(parsed.cashDrawerCloseouts) ? parsed.cashDrawerCloseouts : [],
       tables: mergeSavedTables(Array.isArray(parsed.tables) ? parsed.tables : undefined, defaults.tables),
       users: Array.isArray(parsed.users) && parsed.users.length
-        ? parsed.users.map((user) => ({
-            ...defaults.users[0],
-            ...user,
-            loginEnabled: user.loginEnabled ?? true,
-            permissions: { ...EMPLOYEE_PERMISSION_DEFAULTS, ...(user.isOwner ? defaults.users[0].permissions : {}), ...(user.permissions || {}) },
-          }))
+        ? parsed.users.map((user) => normalizeSavedUser(user, defaults.users[0]))
         : [{
             ...defaults.users[0],
             username: parsed.settings?.adminUsername || defaults.settings.adminUsername,
@@ -1124,8 +1132,16 @@ export function usePosStore() {
     const nextUsername = updates.username?.trim();
     if (nextUsername && (nextUsername.length < 3 || state.users.some((user) => user.id !== id && user.username.toLowerCase() === nextUsername.toLowerCase()))) return false;
     if (updates.password !== undefined && updates.password.length > 0 && updates.password.length < 4) return false;
-    const normalized = { ...updates, ...(nextUsername ? { username: nextUsername } : {}) };
-    setState((prev) => ({ ...prev, users: prev.users.map((user) => user.id === id ? { ...user, ...normalized, permissions: normalized.permissions ? { ...user.permissions, ...normalized.permissions } : user.permissions } : user) }));
+    const normalized = target.loginEnabled === false
+      ? { ...updates, username: '', password: '', permissions: { ...EMPLOYEE_PERMISSION_DEFAULTS } }
+      : { ...updates, ...(nextUsername ? { username: nextUsername } : {}) };
+    setState((prev) => ({ ...prev, users: prev.users.map((user) => user.id === id ? {
+      ...user,
+      ...normalized,
+      permissions: user.loginEnabled === false
+        ? { ...EMPLOYEE_PERMISSION_DEFAULTS }
+        : normalized.permissions ? { ...user.permissions, ...normalized.permissions } : user.permissions,
+    } : user) }));
     if (currentUser?.id === id && normalized.active === false) logoutUser();
     else if (currentUser?.id === id) setCurrentUser((user) => user ? { ...user, ...normalized, permissions: normalized.permissions ? { ...user.permissions, ...normalized.permissions } : user.permissions } : user);
     return true;
@@ -1176,7 +1192,7 @@ export function usePosStore() {
       setState({
         ...defaults,
         ...parsed,
-        users: Array.isArray(parsed.users) && parsed.users.length ? parsed.users.map((user) => ({ ...defaults.users[0], ...user, loginEnabled: user.loginEnabled ?? true, permissions: { ...EMPLOYEE_PERMISSION_DEFAULTS, ...(user.isOwner ? defaults.users[0].permissions : {}), ...(user.permissions || {}) } })) : defaults.users,
+        users: Array.isArray(parsed.users) && parsed.users.length ? parsed.users.map((user) => normalizeSavedUser(user, defaults.users[0])) : defaults.users,
         categories: importedCategories,
         products: migrateLegacyDrinkServiceModes(parsed.products, importedCategories),
         sales: Array.isArray(parsed.sales) ? parsed.sales : [],
