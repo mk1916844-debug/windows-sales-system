@@ -138,6 +138,17 @@ export interface TableBill {
   editHistory?: TableBillEdit[];
 }
 
+export interface TableBillDeletion {
+  id: string;
+  deletedAt: string;
+  deletedById: string;
+  deletedByName: string;
+  billName: string;
+  itemCount: number;
+  total: number;
+  paidTotal: number;
+}
+
 export interface CafeTable {
   id: string;
   number: number;
@@ -149,6 +160,8 @@ export interface CafeTable {
   assignedStaffName?: string;
   openedAt?: string;
   bills: TableBill[];
+  /** Minimal local audit trail; deleted bill contents are not retained. */
+  billDeletionHistory?: TableBillDeletion[];
 }
 
 export interface CompleteSaleInput {
