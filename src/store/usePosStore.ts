@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createDefaultPosState } from '../data/defaultData';
 import {
   AttendanceRecord,
@@ -256,6 +256,7 @@ export function computeShiftSummary(
 
 export function usePosStore() {
   const [state, setState] = useState<PosState>(loadInitialState);
+  const previousSaleIds = useRef<Set<string> | null>(null);
   const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
   const [currentUser, setCurrentUser] = useState<PosUser | null>(null);
   const [currentAttendanceId, setCurrentAttendanceId] = useState<string | null>(null);
@@ -268,12 +269,22 @@ export function usePosStore() {
       // Storage quota fallback
     }
 
+    const currentSaleIds = new Set(state.sales.map((sale) => sale.id));
+    const savedSaleIds = previousSaleIds.current;
+    const hasNewInvoice = savedSaleIds !== null && [...currentSaleIds].some((id) => !savedSaleIds.has(id));
+    previousSaleIds.current = currentSaleIds;
+
     // Electron writes a rolling daily backup to the local Windows user-data folder.
-    // Debouncing avoids rewriting the file repeatedly during a burst of state updates.
+    // Finalized invoices bypass the ordinary debounce so every completed sale is
+    // included in the on-disk restore point immediately. Other edits remain debounced.
     if (window.bunnDesktop?.isDesktop && window.bunnDesktop.saveAutomaticBackup) {
       const timer = window.setTimeout(() => {
-        void window.bunnDesktop?.saveAutomaticBackup(json);
-      }, 800);
+        void window.bunnDesktop?.saveAutomaticBackup(json).then((result) => {
+          if (!result.ok) console.error('Automatic POS backup failed:', result.error || 'Unknown error');
+        }).catch((error: unknown) => {
+          console.error('Automatic POS backup failed:', error);
+        });
+      }, hasNewInvoice ? 0 : 800);
       return () => window.clearTimeout(timer);
     }
   }, [state]);

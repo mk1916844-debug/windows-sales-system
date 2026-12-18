@@ -2793,7 +2793,7 @@ export const AdminView: React.FC<Props> = ({
               <div>
                 <h3 className="text-sm font-bold text-stone-900 dark:text-stone-100">نسخ احتياطي تلقائي يومي على هذا الجهاز</h3>
                 <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">
-                  يحفظ البرنامج نسخة محلية عند تشغيله وبعد تغييرات البيانات، ويحتفظ بآخر 30 يوماً. لا يحتاج إنترنت.
+                  يحفظ البرنامج نسخة محلية عند تشغيله وبعد كل فاتورة فور إتمامها، وكذلك بعد تغييرات البيانات. يحتفظ بآخر 30 يوماً ولا يحتاج إنترنت.
                 </p>
               </div>
               {window.bunnDesktop?.isDesktop && (
